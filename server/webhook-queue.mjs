@@ -39,7 +39,8 @@ export function createMercadoPagoWebhookWorker({
   fetchPayment,
   applyPayment,
   logger = console,
-  now = Date.now
+  now = Date.now,
+  autoSchedule = true
 }) {
   let running = false;
   let stopped = false;
@@ -58,7 +59,7 @@ export function createMercadoPagoWebhookWorker({
   }
 
   async function scheduleNext() {
-    if (stopped) return;
+    if (stopped || !autoSchedule) return;
     const nextAt = await nextAttempt();
     if (nextAt == null || stopped) return;
     if (timer) clearTimeout(timer);
@@ -132,26 +133,33 @@ export function createMercadoPagoWebhookWorker({
     return result.rows[0] || null;
   }
 
-  async function drain() {
-    if (running || stopped) return;
+  async function drain(limit = Infinity) {
+    if (running || stopped) return 0;
     running = true;
+    let processed = 0;
     try {
-      while (!stopped) {
+      while (!stopped && processed < limit) {
         const job = await claimNextJob();
         if (!job) break;
         await processJob(job);
+        processed += 1;
       }
     } finally {
       running = false;
       await scheduleNext();
     }
+    return processed;
   }
 
   return {
     async wake() {
       if (timer) clearTimeout(timer);
       timer = null;
-      await drain();
+      return drain();
+    },
+    async runBatch(limit = 3) {
+      const boundedLimit = Math.min(Math.max(Math.trunc(Number(limit) || 3), 1), 10);
+      return drain(boundedLimit);
     },
     stop() {
       stopped = true;

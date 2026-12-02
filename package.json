@@ -10,7 +10,7 @@
     "dev": "concurrently -k -n api,web -c green,blue \"npm:dev:api\" \"npm:dev:web\"",
     "dev:api": "node --env-file-if-exists=.env server/server.mjs",
     "dev:web": "vite --host 127.0.0.1",
-    "test": "node --test server/mercadopago.test.mjs server/pagbank.test.mjs server/pagbank-reconciliation.test.mjs server/webhook.test.mjs server/webhook-queue.test.mjs server/postgres-migration.test.mjs server/postgres-store.test.mjs",
+    "test": "node --test server/mercadopago.test.mjs server/pagbank.test.mjs server/pagbank-reconciliation.test.mjs server/webhook.test.mjs server/webhook-queue.test.mjs server/postgres-migration.test.mjs server/postgres-store.test.mjs server/serverless.test.mjs",
     "build": "tsc --noEmit && vite build",
     "start": "node --env-file-if-exists=.env server/server.mjs",
     "typecheck": "tsc --noEmit",

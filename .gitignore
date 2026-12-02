@@ -1,9 +1,63 @@
+# Dependencies, build output, and deployment metadata
 node_modules/
 dist/
+.vercel/
+
+# Environment files; keep the safe template versionable
 .env
-server/*.sqlite
-server/*.sqlite-shm
-server/*.sqlite-wal
-/database.sqlite
-/database.sqlite-shm
-/database.sqlite-wal
+.env.*
+!/.env.example
+
+# SQLite, SQLite3, and DB files, including sidecars and journals
+*.sqlite
+*.sqlite-*
+*.sqlite.*
+*.sqlite3
+*.sqlite3-*
+*.sqlite3.*
+*.db
+*.db-*
+*.db.*
+*.db3
+*.db3-*
+*.db3.*
+
+# Database backups and dumps
+backup/
+backups/
+*.bak
+*.backup
+*.old
+*.orig
+*.dump
+*.dump.*
+*backup*.sql
+*dump*.sql
+*.sql.gz
+*.sql.bz2
+*.sql.xz
+*.sql.zip
+*.sql.7z
+
+# Logs
+logs/
+*.log
+*.log.*
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Temporary and editor files
+*.tmp
+*.temp
+*.swp
+*.swo
+*.rej
+*~
+.#*
+#*#
+
+# Operating system metadata
+.DS_Store
+Thumbs.db

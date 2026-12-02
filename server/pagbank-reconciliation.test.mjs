@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { encryptPagBankRequest } from "./pagbank-request-crypto.mjs";
-import { reconcilePagBankOrder } from "./pagbank-reconciliation.mjs";
+import {
+  createPagBankReconciliationWorker,
+  reconcilePagBankOrder
+} from "./pagbank-reconciliation.mjs";
 import { PAGBANK_API_ORIGIN, preparePagBankPixRequest } from "./pagbank.mjs";
 
 const config = {
@@ -169,4 +172,48 @@ test("reconciliation confirms payment and releases expired reservations only fro
       );
     });
   }
+});
+
+test("serverless PagBank batches are bounded and persist retry state for claimed work", async (t) => {
+  let claims = 0;
+  let retries = 0;
+  const pool = {
+    async query(sql) {
+      const statement = String(sql).replace(/\s+/g, " ").trim();
+      if (statement.startsWith("WITH candidate AS")) {
+        claims += 1;
+        if (claims > 4) return { rowCount: 0, rows: [] };
+        return {
+          rowCount: 1,
+          rows: [{
+            id: `CN-ORDER-${claims}`,
+            provider_payment_id: null,
+            payment_idempotency_key: `key-${claims}`,
+            pagbank_request_payload: {},
+            payment_expires_at: new Date("2026-12-03T18:00:00.000Z"),
+            pagbank_reconcile_attempts: claims,
+            total: "20.00",
+            payment_status: "pending"
+          }]
+        };
+      }
+      if (statement.startsWith("UPDATE orders SET pagbank_creation_status")) {
+        retries += 1;
+        return { rowCount: 1, rows: [] };
+      }
+      throw new Error(`Unexpected SQL in batch test: ${statement}`);
+    }
+  };
+  const worker = createPagBankReconciliationWorker({
+    pool,
+    getConfig: () => null,
+    getEncryptionKey: () => null,
+    autoSchedule: false,
+    logger: { error() {} }
+  });
+  t.after(() => worker.stop());
+
+  assert.equal(await worker.runBatch(2), 2);
+  assert.equal(claims, 2);
+  assert.equal(retries, 2);
 });

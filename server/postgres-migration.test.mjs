@@ -218,7 +218,8 @@ test("PostgreSQL migrations are versioned, ordered, and roll back a failed versi
     "001_initial_schema",
     "002_payment_provider_and_import_tracking",
     "003_runtime_postgres_webhooks",
-    "004_pagbank_reconciliation"
+    "004_pagbank_reconciliation",
+    "005_serverless_admin_auth"
   ]);
   const statements = [];
   const client = {
@@ -235,10 +236,11 @@ test("PostgreSQL migrations are versioned, ordered, and roll back a failed versi
     "001_initial_schema",
     "002_payment_provider_and_import_tracking",
     "003_runtime_postgres_webhooks",
-    "004_pagbank_reconciliation"
+    "004_pagbank_reconciliation",
+    "005_serverless_admin_auth"
   ]);
-  assert.equal(statements.filter((statement) => statement === "BEGIN").length, 4);
-  assert.equal(statements.filter((statement) => statement === "COMMIT").length, 4);
+  assert.equal(statements.filter((statement) => statement === "BEGIN").length, 5);
+  assert.equal(statements.filter((statement) => statement === "COMMIT").length, 5);
   assert.equal(statements.at(-1), "SELECT pg_advisory_unlock($1::bigint)");
 
   const failureStatements = [];
@@ -266,7 +268,8 @@ test("PostgreSQL rollback refuses non-empty databases and reverts only the lates
           { version: "001_initial_schema" },
           { version: "002_payment_provider_and_import_tracking" },
           { version: "003_runtime_postgres_webhooks" },
-          { version: "004_pagbank_reconciliation" }
+          { version: "004_pagbank_reconciliation" },
+          { version: "005_serverless_admin_auth" }
         ] };
       }
       if (statement.startsWith("SELECT to_regclass")) return { rows: [{ exists: true }] };
@@ -289,7 +292,8 @@ test("PostgreSQL rollback refuses non-empty databases and reverts only the lates
           { version: "001_initial_schema" },
           { version: "002_payment_provider_and_import_tracking" },
           { version: "003_runtime_postgres_webhooks" },
-          { version: "004_pagbank_reconciliation" }
+          { version: "004_pagbank_reconciliation" },
+          { version: "005_serverless_admin_auth" }
         ] };
       }
       if (statement.startsWith("SELECT to_regclass")) return { rows: [{ exists: false }] };
@@ -297,8 +301,8 @@ test("PostgreSQL rollback refuses non-empty databases and reverts only the lates
     }
   };
   assert.deepEqual(await runPostgresMigrations(emptyClient, { direction: "down", directory }), [
-    "004_pagbank_reconciliation"
+    "005_serverless_admin_auth"
   ]);
-  assert.ok(statements.some((statement) => statement.includes("DROP COLUMN IF EXISTS payment_idempotency_key")));
+  assert.ok(statements.some((statement) => statement.includes("DROP TABLE IF EXISTS admin_sessions")));
   assert.ok(statements.includes("COMMIT"));
 });

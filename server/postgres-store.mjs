@@ -1,7 +1,7 @@
 import { applyPagBankOrder as applyPagBankOrderState } from "./pagbank-state.mjs";
 import { applyProviderPayment } from "./payment-state.mjs";
 
-export const REQUIRED_RUNTIME_MIGRATION = "004_pagbank_reconciliation";
+export const REQUIRED_RUNTIME_MIGRATION = "005_serverless_admin_auth";
 
 const orderColumns = `
   id, created_at, status, customer_json, address_json, items_json,
@@ -311,6 +311,88 @@ export async function createAdmin(pool, admin) {
     [admin.email, admin.salt, admin.hash]
   );
   return result.rowCount === 1;
+}
+
+export async function createAdminSession(pool, tokenHash, expiresAt) {
+  await pool.query(
+    `INSERT INTO admin_sessions (token_hash, expires_at)
+     VALUES ($1, $2)
+     ON CONFLICT (token_hash) DO UPDATE SET
+       expires_at = EXCLUDED.expires_at,
+       last_seen_at = NOW()`,
+    [tokenHash, expiresAt]
+  );
+}
+
+export async function refreshAdminSession(pool, tokenHash, now, expiresAt) {
+  const result = await pool.query(
+    `UPDATE admin_sessions
+     SET expires_at = $3, last_seen_at = $2
+     WHERE token_hash = $1 AND expires_at > $2
+     RETURNING token_hash`,
+    [tokenHash, now, expiresAt]
+  );
+  return result.rowCount === 1;
+}
+
+export async function deleteAdminSession(pool, tokenHash) {
+  await pool.query("DELETE FROM admin_sessions WHERE token_hash = $1", [tokenHash]);
+}
+
+export async function getAdminLoginAttempt(pool, ipHash, now) {
+  const result = await pool.query(
+    `SELECT attempts, window_started_at, blocked_until
+     FROM admin_login_attempts
+     WHERE ip_hash = $1`,
+    [ipHash]
+  );
+  const row = result.rows[0];
+  if (!row) return null;
+  const windowStartedAt = new Date(row.window_started_at).getTime();
+  if (!Number.isFinite(windowStartedAt) || now - windowStartedAt >= 15 * 60 * 1000) return null;
+  return {
+    attempts: Number(row.attempts),
+    blockedUntil: row.blocked_until == null ? null : new Date(row.blocked_until).getTime()
+  };
+}
+
+export async function reserveAdminLoginAttempt(pool, ipHash, now) {
+  return transaction(pool, async (client) => {
+    await client.query(
+      `INSERT INTO admin_login_attempts (ip_hash, window_started_at, attempts)
+       VALUES ($1, $2, 0)
+       ON CONFLICT (ip_hash) DO NOTHING`,
+      [ipHash, now]
+    );
+    const result = await client.query(
+      `SELECT attempts, window_started_at
+       FROM admin_login_attempts
+       WHERE ip_hash = $1
+       FOR UPDATE`,
+      [ipHash]
+    );
+    const current = result.rows[0];
+    const windowStartedAt = new Date(current.window_started_at).getTime();
+    const windowExpired = !Number.isFinite(windowStartedAt) || now - windowStartedAt >= 15 * 60 * 1000;
+    const next = {
+      windowStartedAt: windowExpired ? now : windowStartedAt,
+      attempts: windowExpired ? 1 : Number(current.attempts) + 1
+    };
+    const blockedUntil = next.attempts >= 8
+      ? new Date(next.windowStartedAt + 15 * 60 * 1000)
+      : null;
+    await client.query(
+      `UPDATE admin_login_attempts
+       SET window_started_at = $2, attempts = $3, blocked_until = $4, updated_at = NOW()
+       WHERE ip_hash = $1`,
+      [ipHash, new Date(next.windowStartedAt), next.attempts, blockedUntil]
+    );
+    return { attempts: next.attempts, blockedUntil: blockedUntil?.getTime() ?? null };
+  });
+}
+
+export async function clearAdminLoginAttempts(pool, ipHash) {
+  await pool.query("DELETE FROM admin_login_attempts WHERE ip_hash = $1", [ipHash]);
 }
 
 export async function upsertProduct(pool, product) {

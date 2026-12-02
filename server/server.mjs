@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 import { createHash, randomBytes, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
 import { promisify } from "node:util";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, extname, resolve, sep } from "node:path";
@@ -37,11 +38,17 @@ import {
   applyMercadoPagoPayment,
   applyPagBankOrder,
   assertRuntimeDatabase,
+  clearAdminLoginAttempts,
   createAdmin,
+  createAdminSession,
+  deleteAdminSession,
+  getAdminLoginAttempt,
   getAdmin,
   getAdminData,
   getOrder,
   getProducts,
+  refreshAdminSession,
+  reserveAdminLoginAttempt,
   finishPagBankReconciliation,
   markPagBankAttemptIndeterminate,
   persistPagBankRequest,
@@ -54,21 +61,23 @@ import {
 } from "./postgres-store.mjs";
 
 const scrypt = promisify(scryptCallback);
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const port = Number(process.env.PORT || 3001);
-const sessions = new Map();
-const pendingOrderCheckouts = new Map();
-const sessionDuration = 8 * 60 * 60 * 1000;
-const database = createPostgresPool();
-await assertRuntimeDatabase(database);
-const dummySalt = randomBytes(16);
-const loginAttempts = new Map();
-let setupInProgress = false;
 
 const categories = [
   "Árvores de Natal", "Bolas e enfeites", "Pisca-piscas", "Guirlandas",
   "Papai Noel", "Presépios", "Decoração de mesa", "Presentes e lembrancinhas"
 ];
+
+export async function createApplication({
+  pool: suppliedPool,
+  assertDatabase = true,
+  localWorkers = false
+} = {}) {
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const pendingOrderCheckouts = new Map();
+const sessionDuration = 8 * 60 * 60 * 1000;
+const database = suppliedPool || createPostgresPool();
+if (assertDatabase) await assertRuntimeDatabase(database);
+const dummySalt = randomBytes(16);
 
 class RequestError extends Error {
   constructor(status, message) {
@@ -99,15 +108,50 @@ function parseCookies(request) {
   }).filter(([key]) => key));
 }
 
-function isAdmin(request) {
+function setAdminCookie(response, token, maxAge = 28800) {
+  const secure = process.env.NODE_ENV === "production" || process.env.VERCEL === "1";
+  response.setHeader(
+    "Set-Cookie",
+    `casa_admin=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure ? "; Secure" : ""}`
+  );
+}
+
+async function isAdmin(request, response) {
   const token = parseCookies(request).casa_admin;
-  const session = token && sessions.get(token);
-  if (!session || session.expiresAt < Date.now()) {
-    if (token) sessions.delete(token);
-    return false;
+  if (!token || !/^[a-f\d]{64}$/i.test(token)) return false;
+  const now = new Date();
+  const authenticated = await refreshAdminSession(
+    database,
+    createHash("sha256").update(token).digest("hex"),
+    now,
+    new Date(now.getTime() + sessionDuration)
+  );
+  if (authenticated) setAdminCookie(response, token);
+  return authenticated;
+}
+
+function clientIp(request) {
+  if (process.env.VERCEL === "1") {
+    const forwarded = String(request.headers["x-forwarded-for"] || "")
+      .split(",").map((value) => value.trim()).filter(Boolean);
+    const trustedProxyValue = forwarded.at(-1);
+    if (trustedProxyValue && isIP(trustedProxyValue)) return trustedProxyValue;
   }
-  session.expiresAt = Date.now() + sessionDuration;
-  return true;
+  const remoteAddress = request.socket?.remoteAddress;
+  return remoteAddress && isIP(remoteAddress) ? remoteAddress : "unknown";
+}
+
+function cronSecretMatches(request) {
+  const secret = String(process.env.CRON_SECRET || "");
+  const authorization = String(request.headers.authorization || "");
+  const supplied = authorization.startsWith("Bearer ")
+    ? authorization.slice("Bearer ".length)
+    : String(request.headers["x-cron-secret"] || "");
+  const expectedBytes = Buffer.from(secret);
+  const suppliedBytes = Buffer.from(supplied);
+  return expectedBytes.length > 0 &&
+    suppliedBytes.length === expectedBytes.length &&
+    timingSafeEqual(suppliedBytes, expectedBytes);
 }
 
 function requireSameOrigin(request) {
@@ -178,6 +222,7 @@ function validProduct(product) {
 
 const mercadoPagoWebhookWorker = createMercadoPagoWebhookWorker({
   pool: database,
+  autoSchedule: localWorkers,
   fetchPayment: async (paymentId) => {
     const config = getMercadoPagoConfig();
     if (!config) throw new Error("Mercado Pago webhook is not configured.");
@@ -188,12 +233,20 @@ const mercadoPagoWebhookWorker = createMercadoPagoWebhookWorker({
 const pagBankReconciliationWorker = createPagBankReconciliationWorker({
   pool: database,
   getConfig: getPagBankConfig,
-  getEncryptionKey: getPagBankRequestEncryptionKey
+  getEncryptionKey: getPagBankRequestEncryptionKey,
+  autoSchedule: localWorkers
 });
 
 async function handleApi(request, response, url) {
   const route = url.pathname;
   const method = request.method;
+
+  if (method === "GET" && route === "/api/cron/mercadopago") {
+    return handleCron(request, response, "mercadopago");
+  }
+  if (method === "GET" && route === "/api/cron/pagbank") {
+    return handleCron(request, response, "pagbank");
+  }
 
   if (method === "GET" && route === "/api/store") {
     return json(response, 200, {
@@ -303,7 +356,7 @@ async function handleApi(request, response, url) {
       secret: config.webhookSecret,
       enqueue: (id) => enqueueMercadoPagoWebhook(database, id)
     });
-    if (receipt.queued) {
+    if (receipt.queued && localWorkers) {
       response.once("finish", () => {
         void mercadoPagoWebhookWorker.wake().catch((error) => {
           console.error("Mercado Pago webhook worker failed:", error instanceof Error ? error.name : "UnknownError");
@@ -345,39 +398,40 @@ async function handleApi(request, response, url) {
   }
 
   if (method === "GET" && route === "/api/admin/session") {
-    return json(response, 200, { authenticated: isAdmin(request), setupRequired: !(await getAdmin(database)) });
+    return json(response, 200, { authenticated: await isAdmin(request, response), setupRequired: !(await getAdmin(database)) });
   }
 
   if (method === "POST" && route === "/api/admin/setup") {
-    if (await getAdmin(database) || setupInProgress) return json(response, 409, { error: "A administração já foi configurada." });
+    if (await getAdmin(database)) return json(response, 409, { error: "A administração já foi configurada." });
     const body = await bodyJson(request);
     const email = String(body.email || "").trim().toLowerCase();
     const password = String(body.password || "");
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 12 || password.length > 128) {
       return json(response, 400, { error: "Informe um e-mail válido e uma senha de 12 a 128 caracteres." });
     }
-    setupInProgress = true;
-    try {
-      const salt = randomBytes(16);
-      const hash = await scrypt(password, salt, 64);
-      const created = await createAdmin(database, { email, salt: salt.toString("hex"), hash: hash.toString("hex") });
-      if (!created) return json(response, 409, { error: "A administração já foi configurada." });
-      const token = randomBytes(32).toString("hex");
-      sessions.set(token, { expiresAt: Date.now() + sessionDuration });
-      response.setHeader("Set-Cookie", `casa_admin=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800${process.env.NODE_ENV === "production" ? "; Secure" : ""}`);
-      return json(response, 201, { authenticated: true });
-    } finally {
-      setupInProgress = false;
-    }
+    const salt = randomBytes(16);
+    const hash = await scrypt(password, salt, 64);
+    const created = await createAdmin(database, { email, salt: salt.toString("hex"), hash: hash.toString("hex") });
+    if (!created) return json(response, 409, { error: "A administração já foi configurada." });
+    const token = randomBytes(32).toString("hex");
+    const expiresAt = new Date(Date.now() + sessionDuration);
+    await createAdminSession(database, createHash("sha256").update(token).digest("hex"), expiresAt);
+    setAdminCookie(response, token);
+    return json(response, 201, { authenticated: true });
   }
 
   if (method === "POST" && route === "/api/admin/login") {
     const body = await bodyJson(request);
     const email = String(body.email || "").trim().toLowerCase();
     const password = String(body.password || "");
-    const key = request.socket.remoteAddress || "unknown";
-    const attempt = loginAttempts.get(key);
-    if (attempt && attempt.until > Date.now() && attempt.count >= 8) {
+    const ipHash = createHash("sha256").update(clientIp(request)).digest("hex");
+    const now = Date.now();
+    const attempt = await getAdminLoginAttempt(database, ipHash, now);
+    if (attempt?.attempts >= 8 && attempt.blockedUntil > now) {
+      return json(response, 429, { error: "Muitas tentativas de acesso. Aguarde 15 minutos e tente novamente." });
+    }
+    const reservedAttempt = await reserveAdminLoginAttempt(database, ipHash, new Date(now));
+    if (reservedAttempt.attempts > 8) {
       return json(response, 429, { error: "Muitas tentativas de acesso. Aguarde 15 minutos e tente novamente." });
     }
     const admin = await getAdmin(database);
@@ -386,26 +440,30 @@ async function handleApi(request, response, url) {
     const expected = admin ? Buffer.from(admin.hash, "hex") : Buffer.alloc(64);
     const passwordMatches = actual.length === expected.length && timingSafeEqual(actual, expected);
     if (!admin || email !== admin.email || password.length > 128 || !passwordMatches) {
-      const next = attempt && attempt.until > Date.now() ? { count: attempt.count + 1, until: attempt.until } : { count: 1, until: Date.now() + 15 * 60 * 1000 };
-      loginAttempts.set(key, next);
       return json(response, 401, { error: "E-mail ou senha incorretos." });
     }
-    loginAttempts.delete(key);
+    await clearAdminLoginAttempts(database, ipHash);
     const token = randomBytes(32).toString("hex");
-    sessions.set(token, { expiresAt: Date.now() + sessionDuration });
-    response.setHeader("Set-Cookie", `casa_admin=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800${process.env.NODE_ENV === "production" ? "; Secure" : ""}`);
+    await createAdminSession(
+      database,
+      createHash("sha256").update(token).digest("hex"),
+      new Date(Date.now() + sessionDuration)
+    );
+    setAdminCookie(response, token);
     return json(response, 200, { authenticated: true });
   }
 
   if (method === "POST" && route === "/api/admin/logout") {
     const token = parseCookies(request).casa_admin;
-    if (token) sessions.delete(token);
-    response.setHeader("Set-Cookie", "casa_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");
+    if (token && /^[a-f\d]{64}$/i.test(token)) {
+      await deleteAdminSession(database, createHash("sha256").update(token).digest("hex"));
+    }
+    setAdminCookie(response, "", 0);
     return json(response, 200, { authenticated: false });
   }
 
   if (route.startsWith("/api/admin/")) {
-    if (!isAdmin(request)) return json(response, 401, { error: "Entre na administração para continuar." });
+    if (!await isAdmin(request, response)) return json(response, 401, { error: "Entre na administração para continuar." });
     if (method === "GET" && route === "/api/admin/data") {
       const data = await getAdminData(database);
       const orders = data.orders.map(({ paymentQrCode: _qrCode, paymentQrCodeBase64: _qrCodeBase64, paymentExpiresAt: _expiresAt, ...order }) => order);
@@ -758,18 +816,51 @@ async function handleRequest(request, response) {
   response.end(readFileSync(target));
 }
 
-const server = createServer((request, response) => void handleRequest(request, response));
-server.on("close", () => {
-  mercadoPagoWebhookWorker.stop();
-  pagBankReconciliationWorker.stop();
-  void database.end();
-});
-server.listen(port, process.env.HOST || (process.env.NODE_ENV === "production" ? "0.0.0.0" : "127.0.0.1"), () => {
+async function handleCron(request, response, provider) {
+  setSecurityHeaders(response);
+  if (request.method !== "GET") {
+    response.setHeader("Allow", "GET");
+    return json(response, 405, { error: "Método não permitido." });
+  }
+  if (!cronSecretMatches(request)) return json(response, 401, { error: "Autenticação do Cron inválida." });
+  try {
+    const processed = provider === "mercadopago"
+      ? await mercadoPagoWebhookWorker.runBatch(3)
+      : await pagBankReconciliationWorker.runBatch(3);
+    return json(response, 200, { processed });
+  } catch (error) {
+    console.error(`${provider} cron failed:`, error instanceof Error ? error.name : "UnknownError");
+    return json(response, 500, { error: "Não foi possível processar a fila de pagamentos." });
+  }
+}
+
+return {
+  handleRequest,
+  handleCron,
+  async startWorkers() {
+    await Promise.all([
+      mercadoPagoWebhookWorker.wake(),
+      pagBankReconciliationWorker.wake()
+    ]);
+  },
+  async close() {
+    mercadoPagoWebhookWorker.stop();
+    pagBankReconciliationWorker.stop();
+    await database.end?.();
+  }
+};
+}
+
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const port = Number(process.env.PORT || 3001);
+  const app = await createApplication({ localWorkers: true });
+  const server = createServer((request, response) => void app.handleRequest(request, response));
+  server.on("close", () => void app.close());
+  server.listen(port, process.env.HOST || (process.env.NODE_ENV === "production" ? "0.0.0.0" : "127.0.0.1"), () => {
     console.log(`API Casa de Natal disponível na porta ${port}`);
-    void mercadoPagoWebhookWorker.wake().catch((error) => {
-      console.error("Mercado Pago webhook worker failed:", error instanceof Error ? error.name : "UnknownError");
-    });
-    void pagBankReconciliationWorker.wake().catch((error) => {
-      console.error("PagBank reconciliation worker failed:", error instanceof Error ? error.name : "UnknownError");
+    void app.startWorkers().catch((error) => {
+      console.error("Payment workers failed:", error instanceof Error ? error.name : "UnknownError");
     });
   });
+}

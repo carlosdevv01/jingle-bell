@@ -9,6 +9,8 @@ const protectedTables = [
   "orders",
   "order_items",
   "admins",
+  "admin_sessions",
+  "admin_login_attempts",
   "app_migrations",
   "mercadopago_webhooks",
   "pagbank_webhooks",

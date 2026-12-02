@@ -1,76 +1,127 @@
 # Casa de Natal
 
-Loja virtual em português para a Casa de Natal, com catálogo editável, carrinho, checkout com preenchimento de endereço pelo CEP (ViaCEP), frete grátis promocional e cupom `NATAL2026` (20% de desconto). O catálogo migrado contém 26 produtos.
+Loja virtual em português para a Casa de Natal, com catálogo, carrinho, checkout Pix, consulta de CEP, frete promocional, cupom `NATAL2026` e painel administrativo. O runtime usa PostgreSQL; os SQLite e importadores são mantidos apenas para histórico e migração explícita.
 
-## Prévia local
+## Arquitetura
 
-1. Instale o Node.js 22.9 ou superior.
-2. Copie `.env.example` para `.env` e configure `DATABASE_URL` para o PostgreSQL migrado.
-3. Execute `npm install` e `npm run db:migrate -- --apply` para aplicar migrations pendentes.
-4. Execute `npm run dev` e abra `http://localhost:8080`.
-5. No rodapé, acesse **Acesso administrativo** e crie a conta inicial com uma senha de pelo menos 12 caracteres.
+- **Frontend:** Vite gera arquivos estáticos em `dist/`, publicados pela Vercel.
+- **API:** `api/[...path].mjs` recebe `/api/*` numa Vercel Function Node.js. As rotas e regras existentes permanecem em `server/server.mjs`; não há Edge Runtime.
+- **Desenvolvimento local:** `npm run dev` continua iniciando a API Node em `127.0.0.1:3001` e Vite em `127.0.0.1:8080`.
+- **Banco:** PostgreSQL via `DATABASE_URL`, preferencialmente URL pooled do Neon. O pool é reutilizado por instância e limitado a uma conexão por instância.
+- **Jobs:** Cron Functions acionam lotes curtos; leases e filas ficam no PostgreSQL. Os workers com temporizador continuam disponíveis somente no servidor local.
+- **SPA:** o fallback serve `index.html`; `/api/*` é tratado pela Function catch-all e mantém respostas JSON, inclusive 404.
 
-O painel permite cadastrar produtos e fotos HTTPS, ajustar preço/estoque, consultar pedidos/clientes e atualizar o status dos pedidos. Todos os dados operacionais ficam em PostgreSQL via `DATABASE_URL`; não há fallback SQLite.
+O build não conecta ao banco e não executa migrations. O runtime verifica a versão de schema necessária e falha claramente se o PostgreSQL não estiver preparado; não existe fallback SQLite.
 
-## PostgreSQL em runtime
+## Desenvolvimento
 
-O backend carrega `.env` pelos scripts `start` e `dev:api`, conecta ao PostgreSQL via `DATABASE_URL` e falha no startup se a variável ou a migration runtime estiver ausente. Não use `DATABASE_URL` no frontend. O runtime não cria schema automaticamente e não semeia catálogo de demonstração.
+1. Use Node.js 22.9 ou superior.
+2. Execute `npm ci`.
+3. Copie `.env.example` para `.env` e preencha as configurações locais com credenciais de teste e um banco de desenvolvimento isolado.
+4. Aplique migrations apenas após conferir a URL de desenvolvimento e confirmar backup: `npm run db:migrate -- --apply`.
+5. Execute `npm run dev` e abra `http://127.0.0.1:8080`.
+6. No rodapé, acesse **Acesso administrativo** e configure a conta inicial com uma senha de pelo menos 12 caracteres.
 
-O schema versionado em `server/db/migrations/` cobre:
+`npm run db:migrate` sem `--apply` apenas lista as migrations. Os comandos de importação SQLite também exigem execução explícita; não são usados pelo servidor em runtime.
 
-- Produtos, estoque e imagens.
-- Pedidos com IDs, status, valores, cupons/descontos, dados de cliente/endereço, itens e dados de pagamento.
-- Clientes como uma view derivada dos snapshots JSON dos pedidos, como no painel atual; itens também são materializados em `order_items`.
-- Administradores (hash e salt), histórico de migrations da aplicação, fila durável `mercadopago_webhooks` e recibos idempotentes `pagbank_webhooks`.
-- Identificação `payment_provider`: pedidos existentes com referências ou descrição Mercado Pago são classificados como `mercadopago`; pedidos marcados PagBank são classificados como `pagbank`; pedidos antigos sem evidência suficiente ficam como `legacy`. IDs, referências, payloads, QR Codes e status de pagamentos antigos não são reescritos.
+## Ambientes
 
-Os dados migrados residem em PostgreSQL; os SQLite originais permanecem preservados e são usados apenas pelo importador histórico em modo somente leitura. `DATABASE_URL` é consumida somente pelo backend/importador; nunca é enviada ao navegador. Configure-a no ambiente do servidor ou em `.env` local, sem incluir valores reais em arquivos versionados.
+- **Development:** `.env` local e banco próprio de desenvolvimento. PagBank Sandbox e Mercado Pago de teste.
+- **Preview:** variáveis próprias no escopo Preview da Vercel, banco Neon isolado e credenciais Sandbox/Teste separadas das de desenvolvimento. Configure `PUBLIC_BASE_URL` com a URL HTTPS estável do Preview.
+- **Production:** o código não habilita PagBank de produção nem pagamentos novos do Mercado Pago. Não configure credenciais de produção nem promova este projeto para vendas reais sem revisão, autorização e plano operacional.
 
-### Inspecionar e executar
+Não use os mesmos bancos entre Development, Preview e Production. Nunca publique `.env`, coloque segredos em variáveis `VITE_*` ou use credenciais reais em arquivos versionados.
 
-`npm run db:migrate` lista as migrations versionadas sem conectar; `npm run db:migrate -- --apply` aplica as pendentes mediante comando explícito. Para uma nova importação histórica, `npm run db:sqlite:plan` lê os SQLite em modo somente leitura; a importação, se necessária, requer revisão e comando explícito. O importador nunca altera nem apaga os arquivos SQLite.
+## Variáveis de ambiente
 
-As fontes são registradas por hash lógico em `sqlite_migration_sources`, para impedir uma segunda importação divergente. Conflitos de linhas com chave compartilhada são registrados em `sqlite_migration_conflicts`; colisões de IDs de pedido com dados diferentes interrompem a importação. O inventário inclui as filas Mercado Pago disponíveis, sem reinterpretar seus estados. As migrations têm arquivos `up`/`down`; rollback é recusado se houver dados de aplicação no PostgreSQL.
+Configure no servidor (ou localmente em `.env`); não há segredos no frontend:
 
-O backend já utiliza PostgreSQL para as operações da loja. Os arquivos SQLite e o importador permanecem apenas como histórico/recuperação; não são fallback de runtime. Para Vercel, ainda será necessário adaptar o servidor HTTP e as sessões em memória à arquitetura serverless. Mantenha os SQLite originais e faça backups do PostgreSQL.
+| Variável | Obrigatória | Finalidade |
+|---|---|---|
+| `DATABASE_URL` | Sim | URL PostgreSQL do banco do ambiente; para Neon, prefira a URL pooled e TLS. |
+| `PUBLIC_BASE_URL` | Sim para pagamentos/webhooks | Origem HTTPS pública do site no ambiente. |
+| `PAGBANK_ENVIRONMENT` | Sim para Pix novo | Deve ser exatamente `sandbox`; produção continua bloqueada. |
+| `PAGBANK_ACCESS_TOKEN` | Sim para Pix novo | Token PagBank Sandbox. |
+| `PAGBANK_REQUEST_ENCRYPTION_KEY` | Sim para Pix novo/reconciliação | Base64 que decodifica para 32 bytes. Preserve-a enquanto houver tentativas ou pedidos PagBank pendentes. |
+| `MERCADOPAGO_ENVIRONMENT` | Para pedidos legados | Deve ser `test`; o módulo exige token `TEST-`. |
+| `MERCADOPAGO_ACCESS_TOKEN` | Para pedidos legados | Token Mercado Pago de teste usado para consulta e reconciliação. |
+| `MERCADOPAGO_WEBHOOK_SECRET` | Para webhook legado | Segredo HMAC de teste do Mercado Pago. |
+| `CRON_SECRET` | Sim na Vercel | Segredo forte enviado como `Authorization: Bearer ...` para proteger as duas rotas Cron. |
+| `PORT` | Não | Porta do servidor local (padrão `3001`). |
+| `NODE_ENV` | Não | Usado localmente; cookies recebem `Secure` em `production`. A Vercel define seu ambiente de execução. |
+| `SHIPPING_API_TOKEN`, `SHIPPING_PROVIDER` | Não | Mantidos para indicar configuração opcional de frete; a cotação atual continua promocional e grátis. |
 
-## Pagamentos e entregas
+`VERCEL`, `VERCEL_ENV` e `VERCEL_URL` são variáveis de plataforma, não devem ser copiadas para o `.env.example`. `DATABASE_URL` e as credenciais de pagamento nunca devem ter prefixo `VITE_`.
 
-Novos pedidos usam Pix pela **Orders API do PagBank em Sandbox**. O backend calcula valores a partir do catálogo PostgreSQL e, em uma transação, reserva o estoque e grava o pedido com a chave idempotente, o payload original cifrado e a expiração do Pix antes de chamar o PagBank. Retries reutilizam exatamente a mesma chave e corpo. O texto copia e cola e a imagem do QR Code são guardados no PostgreSQL.
+## PostgreSQL e migrations
 
-Para configurar o Sandbox, copie `.env.example` para `.env` e defina:
+As migrations SQL versionadas ficam em `server/db/migrations/`, todas com arquivos `up` e `down`. A migration `005_serverless_admin_auth` cria sessões administrativas persistentes e o estado de tentativas/bloqueio de login. Ela é necessária junto às migrations `001`–`004`.
 
-- `PAGBANK_ENVIRONMENT=sandbox`.
-- `PAGBANK_ACCESS_TOKEN` com o token da aplicação PagBank Sandbox.
-- `PAGBANK_REQUEST_ENCRYPTION_KEY` como chave Base64 que decodifica para 32 bytes. Preserve a chave enquanto houver tentativas PagBank pendentes; sem ela não é possível recuperar os payloads cifrados.
-- `PUBLIC_BASE_URL` com a origem HTTPS pública da loja, necessária para notificações.
+Não aplique migrations durante build, deploy ou inicialização da Function. Antes do Preview:
 
-O checkout permanece desabilitado sem essas configurações. O CPF/CNPJ, exigido pela API, é armazenado apenas dentro do payload cifrado; nunca é registrado em logs nem enviado ao frontend após o checkout. O ambiente de produção está bloqueado nesta implementação. Não há variável separada `PAGBANK_WEBHOOK_SECRET`: a documentação oficial valida `x-authenticity-token` pelo SHA-256 do token de acesso, hífen e corpo HTTP bruto da notificação. O token não é enviado ao navegador nem registrado nos logs.
+1. Crie um banco Neon exclusivo para Preview e configure a URL pooled.
+2. Revise as migrations e aplique-as manualmente ao banco vazio/isolado usando `npm run db:migrate -- --apply`.
+3. Importe catálogo/dados apenas por processo separado, revisado e explicitamente autorizado. A implementação não conecta nem migra bancos automaticamente.
+4. Configure backups e confirme que o runtime exige `005_serverless_admin_auth`.
 
-O endpoint PagBank recebe notificações por POST em `${PUBLIC_BASE_URL}/api/webhooks/pagbank`, valida a assinatura e consulta `GET /orders/{order_id}` antes de atualizar o pedido. A notificação nunca confirma pagamento por si só: o status só é aprovado se a cobrança Pix retornada pela API estiver `PAID`, com referência, moeda e valor iguais ao pedido. A assinatura do corpo é registrada com chave única no PostgreSQL; reenvios não repetem efeitos, e atualização do pedido e retorno de estoque usam transações e bloqueios de linha. Falhas de consulta retornam HTTP 503 para permitir retentativas do provedor.
+As transações PostgreSQL, bloqueios `FOR UPDATE` e `SKIP LOCKED`, reservas de estoque, idempotência e recuperação de pedidos permanecem no store existente. A reserva é feita na mesma transação que grava pedido/itens e só é liberada após estado terminal confirmado. Nenhuma migration foi aplicada como parte deste trabalho.
 
-Quando o PagBank confirma `PAID`, o pagamento passa para `approved` e um pedido ainda em `Aguardando pagamento` avança para `Em separação`. Essa transição não altera pedidos já aprovados nem regride pedidos em separação, enviados ou entregues; o status de pagamento permanece separado do andamento operacional, e a reserva de estoque não é repetida.
+## API preservada
 
-Um worker persistente reconcilia pedidos PagBank pendentes e tentativas com resultado indeterminado. Se o ID do pedido remoto ainda não foi salvo, repete o POST usando o payload cifrado, a mesma chave idempotente e a mesma expiração; após recuperar o ID, consulta o pedido pela API antes de atualizar seu estado. Reservas só são liberadas quando a API confirma um estado terminal (`DECLINED`, `CANCELED`/`CANCELLED` ou `EXPIRED`); se a API ainda retorna `WAITING` ou está indisponível, o estoque continua reservado e a consulta é retentada. A migration aditiva `004_pagbank_reconciliation` deve ser aplicada antes de iniciar esta versão (`npm run db:migrate -- --apply`).
+`api/[...path].mjs` encaminha as rotas abaixo para a aplicação existente, preservando métodos, validações e formatos JSON:
 
-O Mercado Pago continua disponível somente para consultar e tratar pagamentos de pedidos antigos. As variáveis `MERCADOPAGO_ACCESS_TOKEN`, `MERCADOPAGO_WEBHOOK_SECRET` e `MERCADOPAGO_ENVIRONMENT` permanecem no exemplo até que não existam mais pedidos antigos dependentes delas; o fluxo novo não cria cobranças Mercado Pago e seus webhooks não podem atualizar pedidos PagBank. O pedido antigo sem evidência suficiente continua `legacy`.
+| Método | Rota |
+|---|---|
+| `GET` | `/api/store` |
+| `GET` | `/api/orders/:id/payment` |
+| `POST` | `/api/webhooks/pagbank` |
+| `POST` | `/api/webhooks/mercadopago` |
+| `GET` | `/api/payments/return` |
+| `GET` | `/api/admin/session` |
+| `POST` | `/api/admin/setup` |
+| `POST` | `/api/admin/login` |
+| `POST` | `/api/admin/logout` |
+| `GET` | `/api/admin/data` |
+| `POST` | `/api/admin/products` |
+| `PATCH` | `/api/admin/orders/:id` |
+| `POST` | `/api/shipping/quote` |
+| `POST` | `/api/coupons/validate` |
+| `POST` | `/api/orders` |
 
-O runtime usa PostgreSQL e não consulta `DATABASE_PATH`. O processo de deploy ainda precisa considerar a arquitetura serverless da Vercel, e a integração Pix deve permanecer em Sandbox até revisão e autorização explícitas para produção.
+As Functions desativam body parsing automático. O webhook PagBank verifica a assinatura sobre os bytes originais do corpo, com limite de 1 MiB. Mercado Pago legado continua com HMAC, fila durável e consulta autenticada ao provedor. Endpoints Cron adicionais:
 
-O painel administrativo mostra o status confirmado do pagamento e só permite preparar/enviar pedidos aprovados. Pagamentos recusados ou cancelados liberam estoque uma única vez. A geração/visualização do QR Code nunca é considerada aprovação: a confirmação é consultada no servidor.
+- `GET /api/cron/mercadopago`: consome até três jobs Mercado Pago por execução.
+- `GET /api/cron/pagbank`: reconcilia até três pedidos PagBank por execução.
 
-O CEP é enviado ao serviço público ViaCEP para preencher o endereço. Há uma única opção de entrega padrão, grátis, com prazo estimado de 3 a 7 dias para qualquer região do Brasil; prazo e frete não são calculados por uma transportadora. Etiqueta, rastreamento e consulta real de transportadora ainda dependem de integração de frete. A integração de pagamentos deve continuar em sandbox até que uma revisão de produção autorize explicitamente credenciais, URLs e rotinas de monitoramento apropriadas; esta versão não aceita credenciais de produção. Antes de operar comercialmente, revise o aviso LGPD, publique canal de privacidade e política de retenção, configure domínio HTTPS, backups, monitoramento e banco de dados gerenciado apropriado para produção.
+Ambos exigem `CRON_SECRET`; leases persistidos permitem retomada após interrupções e impedem que execuções concorrentes processem o mesmo job. A frequência configurada é um minuto para Mercado Pago e cinco minutos para PagBank. Confira limites de frequência/duração do plano Vercel escolhido.
 
-Referências oficiais: [Criar pedido com QR Code Pix](https://developer.pagbank.com.br/reference/criar-pedido-com-qr-code-pix-v2), [Consultar pedido](https://developer.pagbank.com.br/reference/consultar-pedido), [Webhooks](https://developer.pagbank.com.br/reference/webhooks), [Validar autenticidade da notificação](https://developer.pagbank.com.br/reference/confirmar-autenticidade-da-notificacao) e [Chaves de idempotência](https://developer.pagbank.com.br/docs/chaves-publicas-e-de-idempotencia).
+A Vercel invoca os Cron Jobs na URL do deployment **Production**, não no Preview. No Preview, as Functions podem ser chamadas manualmente com o segredo para validar comportamento; o agendamento automático só passa a rodar quando houver deployment Production e Cron habilitado. Como pagamentos reais permanecem desativados, não use essa promoção apenas para validar credenciais de teste: faça a validação isolada antes de habilitar qualquer operação comercial.
 
-## Comandos
+## Pagamentos e estoque
 
-- `npm run dev`: inicia API e prévia Vite.
-- `npm run typecheck`: verifica os tipos TypeScript.
-- `npm test`: executa os testes de pagamentos e preparação PostgreSQL.
-- `npm run build`: verifica os tipos e gera `dist/`.
-- `npm start`: inicia a API e serve o build de produção.
-- `npm run db:migrate`: lista migrations PostgreSQL (dry-run).
-- `npm run db:migrate -- --apply`: aplica migrations PostgreSQL.
-- `npm run db:sqlite:plan`: pré-visualiza a importação SQLite (somente leitura).
-- `npm run db:sqlite:import -- --catalog-source=<arquivo>`: prepara schema e importa ambos os SQLite; não executar em produção sem revisão e backup.
+Novos pedidos usam Pix PagBank exclusivamente em Sandbox, com QR Code, código copia-e-cola, consulta de status, validação de autenticidade do webhook e payload de retry cifrado. O webhook não aprova pagamento sozinho: o servidor consulta a API e valida pedido, moeda e valor. Reservas só são liberadas quando um estado terminal é confirmado pelo PagBank.
+
+Mercado Pago permanece para consultar e reconciliar pedidos antigos. As credenciais permanecem limitadas ao ambiente de teste; sua rota de webhook valida HMAC e enfileira o trabalho sem depender de execução em background após a resposta HTTP.
+
+As cotas de inventário e validação de preço seguem transacionais no PostgreSQL. Não foi feita conexão com Neon nem processamento de pagamento real durante a preparação.
+
+## Verificação local
+
+- `npm test`: testes unitários de PagBank, Mercado Pago legado, store/migrations e adaptador serverless.
+- `npm run build`: TypeScript e bundle estático Vite em `dist/`.
+- `npm start`: inicia o servidor local e workers com suporte a timers.
+- `npm run db:migrate`: lista migrations sem aplicar.
+- `npm run db:migrate -- --apply`: aplicação manual e explícita das migrations.
+
+Os testes que dependem de PostgreSQL real devem ser executados contra um banco de Preview isolado, nunca contra dados reais.
+
+## Deploy Preview na Vercel
+
+1. Importe o repositório e selecione o branch `vercel-preparation`.
+2. Mantenha preset Vite, `npm ci`, `npm run build` e diretório de saída `dist` (já definidos em `vercel.json`).
+3. Cadastre as variáveis no escopo Preview: `DATABASE_URL` pooled do Neon isolado, `PUBLIC_BASE_URL`, `CRON_SECRET`, credenciais de teste Mercado Pago e variáveis PagBank Sandbox.
+4. Aplique manualmente as migrations no Neon Preview antes do primeiro uso da API. Não use dados de produção.
+5. Gere Preview e verifique loja, rotas, setup/login administrativo e Cron. A criação do admin é o primeiro passo de setup; proteja a URL do Preview.
+6. Valide as Cron Functions em Preview por chamada autorizada. O agendamento definido em `vercel.json` é executado pela Vercel na URL Production; não há execução agendada automática para deployments Preview.
+
+Este repositório não foi publicado nem conectado a uma conta Vercel/Neon neste trabalho.

@@ -82,17 +82,19 @@ export function createPagBankReconciliationWorker({
   logger = console,
   now = Date.now,
   fetchImpl = fetch,
-  pollInterval = pollIntervalMs
+  pollInterval = pollIntervalMs,
+  autoSchedule = true
 }) {
   let running = false;
   let stopped = false;
   let timer = null;
 
-  async function drain() {
-    if (running || stopped) return;
+  async function drain(limit = Infinity) {
+    if (running || stopped) return 0;
     running = true;
+    let processed = 0;
     try {
-      while (!stopped) {
+      while (!stopped && processed < limit) {
         const claimedAt = now();
         const candidate = await claimPagBankReconciliation(
           pool,
@@ -120,15 +122,17 @@ export function createPagBankReconciliationWorker({
             error instanceof Error ? error.name : "UnknownError"
           );
         }
+        processed += 1;
       }
     } finally {
       running = false;
-      schedule();
+      if (autoSchedule) schedule();
     }
+    return processed;
   }
 
   function schedule() {
-    if (stopped || timer) return;
+    if (stopped || !autoSchedule || timer) return;
     timer = setTimeout(() => {
       timer = null;
       void drain().catch((error) => {
@@ -142,7 +146,11 @@ export function createPagBankReconciliationWorker({
     async wake() {
       if (timer) clearTimeout(timer);
       timer = null;
-      await drain();
+      return drain();
+    },
+    async runBatch(limit = 3) {
+      const boundedLimit = Math.min(Math.max(Math.trunc(Number(limit) || 3), 1), 10);
+      return drain(boundedLimit);
     },
     stop() {
       stopped = true;

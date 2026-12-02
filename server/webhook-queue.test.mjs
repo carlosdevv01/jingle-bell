@@ -356,3 +356,27 @@ test("temporary API failures are durably retried after a worker restart", async 
   assert.equal(completed.status, "completed");
   assert.equal(completed.attempts, 2);
 });
+
+test("serverless Mercado Pago batches stop at their configured bound without scheduling background work", async (t) => {
+  const pool = new FakeWebhookPool();
+  for (const id of ["1001", "1002", "1003", "1004", "1005"]) {
+    await enqueueMercadoPagoWebhook(pool, id, 1000);
+  }
+  const worker = createMercadoPagoWebhookWorker({
+    pool,
+    autoSchedule: false,
+    fetchPayment: async () => {
+      const error = new Error("not found");
+      error.status = 404;
+      throw error;
+    },
+    applyPayment: async () => null,
+    logger: { warn() {}, error() {} },
+    now: () => 1000
+  });
+  t.after(() => worker.stop());
+
+  assert.equal(await worker.runBatch(2), 2);
+  assert.equal([...pool.jobs.values()].filter((job) => job.status === "ignored").length, 2);
+  assert.equal([...pool.jobs.values()].filter((job) => job.status === "pending").length, 3);
+});
