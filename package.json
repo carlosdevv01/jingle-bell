@@ -1,0 +1,30 @@
+{
+  "name": "casa-de-natal",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.9.0"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c green,blue \"npm:dev:api\" \"npm:dev:web\"",
+    "dev:api": "node --env-file-if-exists=.env server/server.mjs",
+    "dev:web": "vite --host 127.0.0.1",
+    "test": "node --test server/mercadopago.test.mjs server/pagbank.test.mjs server/pagbank-reconciliation.test.mjs server/webhook.test.mjs server/webhook-queue.test.mjs server/postgres-migration.test.mjs server/postgres-store.test.mjs",
+    "build": "tsc --noEmit && vite build",
+    "start": "node --env-file-if-exists=.env server/server.mjs",
+    "typecheck": "tsc --noEmit",
+    "db:migrate": "node --env-file-if-exists=.env server/migrate-postgres.mjs",
+    "db:sqlite:plan": "node --env-file-if-exists=.env server/migrate-sqlite-to-postgres.mjs",
+    "db:sqlite:import": "node --env-file-if-exists=.env server/migrate-sqlite-to-postgres.mjs --apply"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  },
+  "dependencies": {
+    "mercadopago": "^3.6.2",
+    "pg": "^8.23.1"
+  }
+}

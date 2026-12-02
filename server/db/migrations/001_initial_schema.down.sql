@@ -1,0 +1,7 @@
+DROP VIEW IF EXISTS customers;
+DROP TABLE IF EXISTS mercadopago_webhooks;
+DROP TABLE IF EXISTS app_migrations;
+DROP TABLE IF EXISTS admins;
+DROP TABLE IF EXISTS order_items;
+DROP TABLE IF EXISTS orders;
+DROP TABLE IF EXISTS products;

@@ -1,0 +1,162 @@
+import { verifyMercadoPagoWebhook } from "./mercadopago.mjs";
+
+const leaseDurationMs = 30000;
+const retryBaseMs = 1000;
+const retryMaxMs = 60000;
+
+export async function enqueueMercadoPagoWebhook(pool, paymentId, now = Date.now()) {
+  await pool.query(`
+    INSERT INTO mercadopago_webhooks
+      (payment_id, status, attempts, received_at, next_attempt_at)
+    VALUES ($1, 'pending', 0, $2, $2)
+    ON CONFLICT (payment_id) DO UPDATE SET
+      status = 'pending',
+      next_attempt_at = EXCLUDED.next_attempt_at,
+      lease_until = NULL,
+      last_error = NULL
+    WHERE mercadopago_webhooks.status = 'ignored'
+  `, [paymentId, now]);
+}
+
+export async function receiveMercadoPagoWebhook({ signature, requestId, dataId, type, secret, enqueue }) {
+  if (!verifyMercadoPagoWebhook({ signature, requestId, dataId, secret })) {
+    return { status: 401, body: { error: "Assinatura do webhook inválida." }, queued: false };
+  }
+  if (type !== "payment" || !/^\d+$/.test(dataId)) {
+    return { status: 200, body: { received: true, ignored: true }, queued: false };
+  }
+  await enqueue(dataId);
+  return { status: 200, body: { received: true }, queued: true };
+}
+
+function providerStatus(error) {
+  const status = Number(error?.status ?? error?.statusCode ?? error?.response?.status);
+  return Number.isInteger(status) && status >= 100 && status <= 599 ? status : null;
+}
+
+export function createMercadoPagoWebhookWorker({
+  pool,
+  fetchPayment,
+  applyPayment,
+  logger = console,
+  now = Date.now
+}) {
+  let running = false;
+  let stopped = false;
+  let timer = null;
+
+  async function nextAttempt() {
+    const result = await pool.query(`
+      SELECT MIN(CASE
+        WHEN status = 'pending' THEN next_attempt_at
+        ELSE COALESCE(lease_until, $1::bigint + $2::bigint)
+      END) AS next_at
+      FROM mercadopago_webhooks
+      WHERE status IN ('pending', 'processing')
+    `, [now(), leaseDurationMs]);
+    return result.rows[0]?.next_at == null ? null : Number(result.rows[0].next_at);
+  }
+
+  async function scheduleNext() {
+    if (stopped) return;
+    const nextAt = await nextAttempt();
+    if (nextAt == null || stopped) return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      void drain().catch((error) => {
+        logger.error("Mercado Pago webhook worker failed:", error instanceof Error ? error.name : "UnknownError");
+        void scheduleNext();
+      });
+    }, Math.max(0, nextAt - now()));
+  }
+
+  async function updateJob(paymentId, status, extra = {}) {
+    const result = await pool.query(
+      `UPDATE mercadopago_webhooks
+       SET status = $2, lease_until = NULL,
+           next_attempt_at = COALESCE($3, next_attempt_at),
+           last_error = $4
+       WHERE payment_id = $1 AND status = 'processing'`,
+      [paymentId, status, extra.nextAttemptAt ?? null, extra.lastError ?? null]
+    );
+    return result.rowCount === 1;
+  }
+
+  async function processJob(job) {
+    try {
+      const payment = await fetchPayment(job.payment_id);
+      const result = await applyPayment(job.payment_id, payment);
+      if (!result) {
+        await updateJob(job.payment_id, "ignored", { lastError: "payment_mismatch" });
+        logger.warn("Mercado Pago webhook payment does not match an order:", job.payment_id);
+        return;
+      }
+      await updateJob(job.payment_id, "completed");
+    } catch (error) {
+      const status = providerStatus(error);
+      if (status === 404) {
+        await updateJob(job.payment_id, "ignored", { lastError: "payment_not_found" });
+        logger.warn("Mercado Pago webhook payment was not found in the API:", job.payment_id);
+        return;
+      }
+
+      const attempt = Number(job.attempts);
+      const delay = Math.min(retryBaseMs * (2 ** Math.min(Math.max(attempt - 1, 0), 6)), retryMaxMs);
+      const retryAt = now() + delay;
+      const errorCode = status ? `HTTP_${status}` : "PROVIDER_ERROR";
+      await updateJob(job.payment_id, "pending", { nextAttemptAt: retryAt, lastError: errorCode });
+      logger.error("Mercado Pago webhook payment lookup failed; retry scheduled:", job.payment_id, errorCode);
+    }
+  }
+
+  async function claimNextJob() {
+    const claimedAt = now();
+    const leaseUntil = claimedAt + leaseDurationMs;
+    const result = await pool.query(`
+      WITH candidate AS (
+        SELECT payment_id
+        FROM mercadopago_webhooks
+        WHERE (status = 'pending' AND next_attempt_at <= $1)
+           OR (status = 'processing' AND (lease_until IS NULL OR lease_until <= $1))
+        ORDER BY received_at
+        LIMIT 1
+        FOR UPDATE SKIP LOCKED
+      )
+      UPDATE mercadopago_webhooks AS webhook
+      SET status = 'processing', attempts = webhook.attempts + 1, lease_until = $2
+      FROM candidate
+      WHERE webhook.payment_id = candidate.payment_id
+      RETURNING webhook.payment_id, webhook.attempts
+    `, [claimedAt, leaseUntil]);
+    return result.rows[0] || null;
+  }
+
+  async function drain() {
+    if (running || stopped) return;
+    running = true;
+    try {
+      while (!stopped) {
+        const job = await claimNextJob();
+        if (!job) break;
+        await processJob(job);
+      }
+    } finally {
+      running = false;
+      await scheduleNext();
+    }
+  }
+
+  return {
+    async wake() {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      await drain();
+    },
+    stop() {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      timer = null;
+    }
+  };
+}

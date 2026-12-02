@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env
+server/*.sqlite
+server/*.sqlite-shm
+server/*.sqlite-wal
+/database.sqlite
+/database.sqlite-shm
+/database.sqlite-wal
