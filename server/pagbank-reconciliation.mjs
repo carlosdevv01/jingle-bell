@@ -11,9 +11,11 @@ import {
   finishPagBankReconciliation,
   getOrder,
   markPagBankAttemptIndeterminate,
+  renewPagBankReconciliation,
   savePagBankPayment,
   savePagBankQrImage
 } from "./postgres-store.mjs";
+import { createLeaseHeartbeat } from "./lease-heartbeat.mjs";
 
 const leaseDurationMs = 30000;
 const retryBaseMs = 5000;
@@ -21,6 +23,8 @@ const retryMaxMs = 15 * 60 * 1000;
 const pollIntervalMs = 15000;
 const reconcileIntervalMs = 5 * 60 * 1000;
 const terminalStatuses = new Set(["approved", "rejected", "cancelled", "expired", "refunded", "charged_back"]);
+
+class LeaseLostError extends Error {}
 
 function retryDelay(attempt) {
   return Math.min(retryBaseMs * (2 ** Math.min(Math.max(attempt - 1, 0), 8)), retryMaxMs);
@@ -31,7 +35,8 @@ export async function reconcilePagBankOrder(candidate, {
   config,
   encryptionKey,
   fetchImpl = fetch,
-  now = Date.now
+  now = Date.now,
+  leaseAttempt = null
 }) {
   if (!config || !encryptionKey) throw new Error("PagBank reconciliation configuration is incomplete.");
   const body = decryptPagBankRequest(candidate.encryptedPayload, encryptionKey);
@@ -48,8 +53,10 @@ export async function reconcilePagBankOrder(candidate, {
     const savedCreation = await savePagBankPayment(pool, candidate.orderId, {
       ...createdDetails,
       qrCodeBase64: null
-    });
-    if (!savedCreation) throw new Error("PagBank reconciliation could not persist the created order.");
+    }, { leaseAttempt });
+    if (!savedCreation) {
+      throw new LeaseLostError("PagBank reconciliation lease was lost before persisting the created order.");
+    }
     providerOrderId = createdDetails.id;
   }
   const providerOrder = await fetchPagBankOrder(providerOrderId, config, { fetchImpl });
@@ -57,21 +64,24 @@ export async function reconcilePagBankOrder(candidate, {
   const saved = await savePagBankPayment(pool, candidate.orderId, {
     ...details,
     qrCodeBase64: null
-  });
-  if (!saved) throw new Error("PagBank reconciliation could not persist the provider order.");
+  }, { leaseAttempt });
+  if (!saved) throw new LeaseLostError("PagBank reconciliation lease was lost before persisting the provider order.");
 
-  await applyPagBankOrder(pool, providerOrder);
+  const applied = await applyPagBankOrder(pool, providerOrder, { leaseAttempt });
+  if (!applied) throw new LeaseLostError("PagBank reconciliation lease was lost before applying provider status.");
   const current = await getOrder(pool, candidate.orderId);
   if (!current) throw new Error("PagBank reconciliation order disappeared.");
 
   if (current.paymentStatus === "pending" && details.qrCode && details.qrImageUrl) {
     const qrCodeBase64 = await fetchPagBankQrImage(details.qrImageUrl, config, { fetchImpl });
-    await savePagBankQrImage(pool, candidate.orderId, qrCodeBase64);
+    const savedImage = await savePagBankQrImage(pool, candidate.orderId, qrCodeBase64, { leaseAttempt });
+    if (!savedImage) throw new LeaseLostError("PagBank reconciliation lease was lost before saving the QR image.");
   }
   const nextAttemptAt = terminalStatuses.has(current.paymentStatus)
     ? null
     : new Date(now() + reconcileIntervalMs);
-  await finishPagBankReconciliation(pool, candidate.orderId, nextAttemptAt);
+  const finished = await finishPagBankReconciliation(pool, candidate.orderId, nextAttemptAt, { leaseAttempt });
+  if (!finished) throw new LeaseLostError("PagBank reconciliation lease was lost before completion.");
   return { orderId: candidate.orderId, paymentStatus: current.paymentStatus };
 }
 
@@ -82,6 +92,7 @@ export function createPagBankReconciliationWorker({
   logger = console,
   now = Date.now,
   fetchImpl = fetch,
+  heartbeatInterval = 10000,
   pollInterval = pollIntervalMs,
   autoSchedule = true
 }) {
@@ -102,25 +113,52 @@ export function createPagBankReconciliationWorker({
           new Date(claimedAt + leaseDurationMs)
         );
         if (!candidate) break;
+        const lease = createLeaseHeartbeat({
+          interval: heartbeatInterval,
+          renew: () => renewPagBankReconciliation(
+            pool,
+            candidate.orderId,
+            Number(candidate.attempts),
+            new Date(now()),
+            new Date(now() + leaseDurationMs)
+          ),
+          onError: (error) => logger.error(
+            "PagBank reconciliation lease renewal failed:",
+            error instanceof Error ? error.name : "UnknownError"
+          )
+        });
         try {
           await reconcilePagBankOrder(candidate, {
             pool,
             config: getConfig(),
             encryptionKey: getEncryptionKey(),
             fetchImpl,
-            now
+            now,
+            leaseAttempt: Number(candidate.attempts)
           });
         } catch (error) {
-          const nextAttemptAt = new Date(now() + retryDelay(candidate.attempts));
-          if (candidate.providerPaymentId) {
-            await finishPagBankReconciliation(pool, candidate.orderId, nextAttemptAt);
+          const stillOwned = await lease.assertOwned();
+          if (!stillOwned || error instanceof LeaseLostError) {
+            logger.warn("PagBank reconciliation stopped after losing its lease:", candidate.orderId);
           } else {
-            await markPagBankAttemptIndeterminate(pool, candidate.orderId, nextAttemptAt, { countAttempt: false });
+            const nextAttemptAt = new Date(now() + retryDelay(candidate.attempts));
+            if (candidate.providerPaymentId) {
+              await finishPagBankReconciliation(pool, candidate.orderId, nextAttemptAt, {
+                leaseAttempt: Number(candidate.attempts)
+              });
+            } else {
+              await markPagBankAttemptIndeterminate(pool, candidate.orderId, nextAttemptAt, {
+                countAttempt: false,
+                leaseAttempt: Number(candidate.attempts)
+              });
+            }
+            logger.error(
+              "PagBank reconciliation failed; retry scheduled:",
+              error instanceof Error ? error.name : "UnknownError"
+            );
           }
-          logger.error(
-            "PagBank reconciliation failed; retry scheduled:",
-            error instanceof Error ? error.name : "UnknownError"
-          );
+        } finally {
+          await lease.stop();
         }
         processed += 1;
       }

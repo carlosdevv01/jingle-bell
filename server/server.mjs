@@ -27,6 +27,7 @@ import {
   getPagBankRequestEncryptionKey
 } from "./pagbank-request-crypto.mjs";
 import { createPagBankReconciliationWorker } from "./pagbank-reconciliation.mjs";
+import { createLeaseHeartbeat } from "./lease-heartbeat.mjs";
 import { getOrderPaymentProvider } from "./payment-state.mjs";
 import {
   createMercadoPagoWebhookWorker,
@@ -36,9 +37,12 @@ import {
 import { createPostgresPool } from "./postgres-pool.mjs";
 import {
   applyMercadoPagoPayment,
+  applyMercadoPagoWebhookPayment,
   applyPagBankOrder,
   assertRuntimeDatabase,
   clearAdminLoginAttempts,
+  claimPagBankCheckout,
+  cleanupExpiredAdminData,
   createAdmin,
   createAdminSession,
   deleteAdminSession,
@@ -54,6 +58,7 @@ import {
   persistPagBankRequest,
   recordPagBankWebhook,
   reserveCheckout,
+  renewPagBankReconciliation,
   savePagBankPayment,
   savePagBankQrImage,
   updateOrderStatus,
@@ -228,7 +233,12 @@ const mercadoPagoWebhookWorker = createMercadoPagoWebhookWorker({
     if (!config) throw new Error("Mercado Pago webhook is not configured.");
     return fetchMercadoPagoPayment(paymentId, config.accessToken, { timeout: 8000 });
   },
-  applyPayment: (paymentId, payment) => applyMercadoPagoPayment(database, paymentId, payment)
+  applyPayment: (paymentId, payment, job) => applyMercadoPagoWebhookPayment(
+    database,
+    paymentId,
+    payment,
+    Number(job.attempts)
+  )
 });
 const pagBankReconciliationWorker = createPagBankReconciliationWorker({
   pool: database,
@@ -431,7 +441,7 @@ async function handleApi(request, response, url) {
       return json(response, 429, { error: "Muitas tentativas de acesso. Aguarde 15 minutos e tente novamente." });
     }
     const reservedAttempt = await reserveAdminLoginAttempt(database, ipHash, new Date(now));
-    if (reservedAttempt.attempts > 8) {
+    if (reservedAttempt.blocked || reservedAttempt.attempts > 8) {
       return json(response, 429, { error: "Muitas tentativas de acesso. Aguarde 15 minutos e tente novamente." });
     }
     const admin = await getAdmin(database);
@@ -599,10 +609,11 @@ async function handleApi(request, response, url) {
     };
     const initialRequest = preparePagBankPixRequest(order, taxId, paymentConfig, expirationDate);
     const encryptedInitialRequest = encryptPagBankRequest(initialRequest.body, encryptionKey);
+    const checkoutFingerprint = createHash("sha256").update(initialRequest.body).digest("hex");
 
     const pendingCheckout = pendingOrderCheckouts.get(order.id);
-    if (pendingCheckout) {
-      const result = await pendingCheckout;
+    if (pendingCheckout?.fingerprint === checkoutFingerprint) {
+      const result = await pendingCheckout.promise;
       return json(response, result.status, result.body);
     }
 
@@ -629,6 +640,17 @@ async function handleApi(request, response, url) {
         return { status: 409, body: { error: "O preço mudou durante o checkout. Atualize seu carrinho e tente novamente." } };
       }
       const reservedOrder = reservation.order;
+      const requestExpiration = reservedOrder.paymentExpiresAt || expirationDate;
+      const candidateRequest = preparePagBankPixRequest(
+        reservedOrder,
+        taxId,
+        paymentConfig,
+        requestExpiration
+      );
+      if (reservation.encryptedPayload &&
+          decryptPagBankRequest(reservation.encryptedPayload, encryptionKey) !== candidateRequest.body) {
+        return { status: 409, body: { error: "Esta tentativa já foi usada com outros dados. Inicie um novo checkout." } };
+      }
       if (!reservation.needsPayment) {
         return {
           status: 200,
@@ -646,14 +668,6 @@ async function handleApi(request, response, url) {
           }
         };
       }
-
-      const requestExpiration = reservedOrder.paymentExpiresAt || expirationDate;
-      const candidateRequest = preparePagBankPixRequest(
-        reservedOrder,
-        taxId,
-        paymentConfig,
-        requestExpiration
-      );
       let persistedRequest;
       try {
         persistedRequest = await persistPagBankRequest(database, reservedOrder.id, {
@@ -672,104 +686,183 @@ async function handleApi(request, response, url) {
       if (originalRequestBody !== candidateRequest.body) {
         return { status: 409, body: { error: "Esta tentativa já possui uma requisição PagBank diferente. Continue a tentativa original." } };
       }
+      const leaseStartedAt = new Date();
+      const leaseDurationMs = 30000;
+      const leaseAttempt = await claimPagBankCheckout(
+        database,
+        reservedOrder.id,
+        leaseStartedAt,
+        new Date(leaseStartedAt.getTime() + leaseDurationMs)
+      );
+      if (leaseAttempt == null) {
+        return {
+          status: 200,
+          body: {
+            order: {
+              id: reservedOrder.id, status: reservedOrder.status, subtotal: reservedOrder.subtotal,
+              discount: reservedOrder.discount, shipping: reservedOrder.shipping, total: reservedOrder.total,
+              couponCode: reservedOrder.couponCode, paymentStatus: reservedOrder.paymentStatus, provider: "pagbank"
+            },
+            pix: reservedOrder.paymentQrCode && reservedOrder.paymentQrCodeBase64 ? {
+              qrCode: reservedOrder.paymentQrCode,
+              qrCodeBase64: reservedOrder.paymentQrCodeBase64,
+              expiresAt: reservedOrder.paymentExpiresAt
+            } : null
+          }
+        };
+      }
       const pagBankRequest = {
         idempotencyKey: persistedRequest.idempotencyKey,
         body: originalRequestBody,
         expirationDate: new Date(persistedRequest.expirationDate).toISOString()
       };
-
-      let providerOrder;
-      try {
-        if (reservedOrder.providerPaymentId) {
-          providerOrder = await fetchPagBankOrder(reservedOrder.providerPaymentId, paymentConfig);
-        } else {
-          const creationResponse = await submitPagBankPixRequest(pagBankRequest, reservedOrder, paymentConfig);
-          const createdDetails = getPagBankPixDetails(
-            creationResponse,
-            reservedOrder,
-            paymentConfig,
-            pagBankRequest.expirationDate
-          );
-          const creationSaved = await savePagBankPayment(database, reservedOrder.id, {
-            ...createdDetails,
-            qrCodeBase64: null
-          });
-          if (!creationSaved) {
-            return { status: 409, body: { error: "Não foi possível vincular o pedido PagBank à tentativa." } };
-          }
-          providerOrder = await fetchPagBankOrder(createdDetails.id, paymentConfig);
-        }
-      } catch (error) {
-        const retryAt = new Date(Date.now() + 5000);
-        if (reservedOrder.providerPaymentId) {
-          await finishPagBankReconciliation(database, reservedOrder.id, retryAt);
-        } else {
-          await markPagBankAttemptIndeterminate(database, reservedOrder.id, retryAt);
-        }
-        console.error("PagBank Pix order request failed:", error instanceof Error ? error.name : "UnknownError");
-        return { status: 502, body: { error: "O resultado da tentativa Pix está pendente. A mesma tentativa será reconciliada sem gerar outra cobrança." } };
-      }
-
-      let pixDetails;
-      try {
-        pixDetails = getPagBankPixDetails(providerOrder, reservedOrder, paymentConfig, pagBankRequest.expirationDate);
-      } catch (error) {
-        await markPagBankAttemptIndeterminate(database, reservedOrder.id, new Date(Date.now() + 5000));
-        console.error("PagBank Pix response validation failed:", error instanceof Error ? error.name : "UnknownError");
-        return { status: 502, body: { error: "O resultado da tentativa Pix está pendente de reconciliação." } };
-      }
-      const paymentSaved = await savePagBankPayment(database, reservedOrder.id, {
-        ...pixDetails,
-        qrCodeBase64: null
+      const lease = createLeaseHeartbeat({
+        renew: () => renewPagBankReconciliation(
+          database,
+          reservedOrder.id,
+          Number(leaseAttempt),
+          new Date(),
+          new Date(Date.now() + leaseDurationMs)
+        ),
+        onError: (error) => console.error(
+          "PagBank checkout lease renewal failed:",
+          error instanceof Error ? error.name : "UnknownError"
+        )
       });
-      if (!paymentSaved) {
-        return { status: 409, body: { error: "Não foi possível vincular a cobrança PagBank ao pedido." } };
-      }
-      const appliedPayment = await applyPagBankOrder(database, providerOrder);
-      if (!appliedPayment) {
-        return { status: 409, body: { error: "O status retornado pelo PagBank não corresponde ao pedido." } };
-      }
-      const updatedOrder = await getOrder(database, reservedOrder.id);
-      if (!updatedOrder) return { status: 404, body: { error: "Pedido não encontrado após a resposta PagBank." } };
 
-      let pix = null;
-      if (updatedOrder.paymentStatus === "pending") {
-        if (!pixDetails.qrCode || !pixDetails.qrImageUrl) {
-          await finishPagBankReconciliation(database, reservedOrder.id, new Date(Date.now() + 5000));
-          return { status: 502, body: { error: "O Pix foi criado, mas os dados do QR Code estão pendentes de recuperação." } };
-        }
+      try {
+        let providerOrder;
         try {
-          const qrCodeBase64 = await fetchPagBankQrImage(pixDetails.qrImageUrl, paymentConfig);
-          await savePagBankQrImage(database, reservedOrder.id, qrCodeBase64);
-          pix = {
-            qrCode: pixDetails.qrCode,
-            qrCodeBase64,
-            expiresAt: updatedOrder.paymentExpiresAt
-          };
+          if (!await lease.assertOwned()) {
+            return { status: 502, body: { error: "A tentativa Pix será retomada pela reconciliação do pedido." } };
+          }
+          if (reservedOrder.providerPaymentId) {
+            providerOrder = await fetchPagBankOrder(reservedOrder.providerPaymentId, paymentConfig);
+          } else {
+            const creationResponse = await submitPagBankPixRequest(pagBankRequest, reservedOrder, paymentConfig);
+            const createdDetails = getPagBankPixDetails(
+              creationResponse,
+              reservedOrder,
+              paymentConfig,
+              pagBankRequest.expirationDate
+            );
+            const creationSaved = await savePagBankPayment(database, reservedOrder.id, {
+              ...createdDetails,
+              qrCodeBase64: null
+            }, { leaseAttempt: Number(leaseAttempt) });
+            if (!creationSaved) {
+              return { status: 409, body: { error: "Não foi possível vincular o pedido PagBank à tentativa." } };
+            }
+            providerOrder = await fetchPagBankOrder(createdDetails.id, paymentConfig);
+          }
         } catch (error) {
-          await finishPagBankReconciliation(database, reservedOrder.id, new Date(Date.now() + 5000));
-          console.error("PagBank QR image retrieval failed:", error instanceof Error ? error.name : "UnknownError");
-          return { status: 502, body: { error: "O Pix foi criado, mas a imagem do QR Code será recuperada pela mesma tentativa." } };
+          const stillOwned = await lease.assertOwned();
+          if (stillOwned) {
+            const retryAt = new Date(Date.now() + 5000);
+            if (reservedOrder.providerPaymentId) {
+              await finishPagBankReconciliation(database, reservedOrder.id, retryAt, {
+                leaseAttempt: Number(leaseAttempt)
+              });
+            } else {
+              await markPagBankAttemptIndeterminate(database, reservedOrder.id, retryAt, {
+                leaseAttempt: Number(leaseAttempt)
+              });
+            }
+          }
+          console.error("PagBank Pix order request failed:", error instanceof Error ? error.name : "UnknownError");
+          return { status: 502, body: { error: "O resultado da tentativa Pix está pendente. A mesma tentativa será reconciliada sem gerar outra cobrança." } };
         }
-      }
-      return {
-        status: 201,
-        body: {
-          order: {
-            id: updatedOrder.id, status: updatedOrder.status, subtotal: updatedOrder.subtotal,
-            discount: updatedOrder.discount, shipping: updatedOrder.shipping, total: updatedOrder.total,
-            couponCode: updatedOrder.couponCode, paymentStatus: updatedOrder.paymentStatus, provider: "pagbank"
+
+        let pixDetails;
+        try {
+          pixDetails = getPagBankPixDetails(providerOrder, reservedOrder, paymentConfig, pagBankRequest.expirationDate);
+        } catch (error) {
+          await markPagBankAttemptIndeterminate(database, reservedOrder.id, new Date(Date.now() + 5000), {
+            leaseAttempt: Number(leaseAttempt)
+          });
+          console.error("PagBank Pix response validation failed:", error instanceof Error ? error.name : "UnknownError");
+          return { status: 502, body: { error: "O resultado da tentativa Pix está pendente de reconciliação." } };
+        }
+        const paymentSaved = await savePagBankPayment(database, reservedOrder.id, {
+          ...pixDetails,
+          qrCodeBase64: null
+        }, { leaseAttempt: Number(leaseAttempt) });
+        if (!paymentSaved) {
+          return { status: 409, body: { error: "Não foi possível vincular a cobrança PagBank ao pedido." } };
+        }
+        const appliedPayment = await applyPagBankOrder(database, providerOrder, {
+          leaseAttempt: Number(leaseAttempt)
+        });
+        if (!appliedPayment) {
+          return { status: 409, body: { error: "O status retornado pelo PagBank não corresponde ao pedido." } };
+        }
+        const updatedOrder = await getOrder(database, reservedOrder.id);
+        if (!updatedOrder) return { status: 404, body: { error: "Pedido não encontrado após a resposta PagBank." } };
+
+        let pix = null;
+        if (updatedOrder.paymentStatus === "pending") {
+          if (!pixDetails.qrCode || !pixDetails.qrImageUrl) {
+            await finishPagBankReconciliation(database, reservedOrder.id, new Date(Date.now() + 5000), {
+              leaseAttempt: Number(leaseAttempt)
+            });
+            return { status: 502, body: { error: "O Pix foi criado, mas os dados do QR Code estão pendentes de recuperação." } };
+          }
+          try {
+            const qrCodeBase64 = await fetchPagBankQrImage(pixDetails.qrImageUrl, paymentConfig);
+            const imageSaved = await savePagBankQrImage(database, reservedOrder.id, qrCodeBase64, {
+              leaseAttempt: Number(leaseAttempt)
+            });
+            if (!imageSaved) {
+              return { status: 502, body: { error: "A tentativa Pix será retomada pela reconciliação do pedido." } };
+            }
+            pix = {
+              qrCode: pixDetails.qrCode,
+              qrCodeBase64,
+              expiresAt: updatedOrder.paymentExpiresAt
+            };
+          } catch (error) {
+            await finishPagBankReconciliation(database, reservedOrder.id, new Date(Date.now() + 5000), {
+              leaseAttempt: Number(leaseAttempt)
+            });
+            console.error("PagBank QR image retrieval failed:", error instanceof Error ? error.name : "UnknownError");
+            return { status: 502, body: { error: "O Pix foi criado, mas a imagem do QR Code será recuperada pela mesma tentativa." } };
+          }
+        }
+        const nextAttemptAt = ["approved", "rejected", "cancelled", "expired", "refunded", "charged_back"]
+          .includes(updatedOrder.paymentStatus)
+          ? null
+          : new Date(Date.now() + 5 * 60 * 1000);
+        const leaseFinished = await finishPagBankReconciliation(database, reservedOrder.id, nextAttemptAt, {
+          leaseAttempt: Number(leaseAttempt)
+        });
+        if (!leaseFinished) {
+          return { status: 502, body: { error: "A tentativa Pix será retomada pela reconciliação do pedido." } };
+        }
+        return {
+          status: 201,
+          body: {
+            order: {
+              id: updatedOrder.id, status: updatedOrder.status, subtotal: updatedOrder.subtotal,
+              discount: updatedOrder.discount, shipping: updatedOrder.shipping, total: updatedOrder.total,
+              couponCode: updatedOrder.couponCode, paymentStatus: updatedOrder.paymentStatus, provider: "pagbank"
+            },
+            pix
           },
-          pix
-        }
-      };
+        };
+      } finally {
+        await lease.stop();
+      }
     })();
-    pendingOrderCheckouts.set(order.id, checkoutCreation);
+    const ownsLocalSlot = !pendingCheckout;
+    const checkoutEntry = { fingerprint: checkoutFingerprint, promise: checkoutCreation };
+    if (ownsLocalSlot) pendingOrderCheckouts.set(order.id, checkoutEntry);
     try {
       const result = await checkoutCreation;
       return json(response, result.status, result.body);
     } finally {
-      pendingOrderCheckouts.delete(order.id);
+      if (ownsLocalSlot && pendingOrderCheckouts.get(order.id) === checkoutEntry) {
+        pendingOrderCheckouts.delete(order.id);
+      }
     }
   }
 
@@ -825,9 +918,10 @@ async function handleCron(request, response, provider) {
   if (!cronSecretMatches(request)) return json(response, 401, { error: "Autenticação do Cron inválida." });
   try {
     const processed = provider === "mercadopago"
-      ? await mercadoPagoWebhookWorker.runBatch(3)
-      : await pagBankReconciliationWorker.runBatch(3);
-    return json(response, 200, { processed });
+      ? await mercadoPagoWebhookWorker.runBatch(1)
+      : await pagBankReconciliationWorker.runBatch(1);
+    const cleanup = await cleanupExpiredAdminData(database, new Date(), 100);
+    return json(response, 200, { processed, cleanup });
   } catch (error) {
     console.error(`${provider} cron failed:`, error instanceof Error ? error.name : "UnknownError");
     return json(response, 500, { error: "Não foi possível processar a fila de pagamentos." });

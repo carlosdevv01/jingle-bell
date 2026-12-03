@@ -8,6 +8,19 @@ class SharedAuthPool {
   admin = null;
   sessions = new Map();
   attempts = new Map();
+  attemptLockTails = new Map();
+
+  async lockAttempt(ipHash) {
+    const previous = this.attemptLockTails.get(ipHash) || Promise.resolve();
+    let release;
+    const current = new Promise((resolve) => { release = resolve; });
+    this.attemptLockTails.set(ipHash, current);
+    await previous;
+    return () => {
+      release();
+      if (this.attemptLockTails.get(ipHash) === current) this.attemptLockTails.delete(ipHash);
+    };
+  }
 
   async query(sql, values = []) {
     const statement = String(sql).replace(/\s+/g, " ").trim();
@@ -40,10 +53,15 @@ class SharedAuthPool {
   }
 
   async connect() {
+    const releaseLocks = [];
     return {
       query: async (sql, values = []) => {
         const statement = String(sql).replace(/\s+/g, " ").trim();
-        if (["BEGIN", "COMMIT", "ROLLBACK"].includes(statement)) return { rowCount: 0, rows: [] };
+        if (statement === "COMMIT" || statement === "ROLLBACK") {
+          while (releaseLocks.length) releaseLocks.pop()();
+          return { rowCount: 0, rows: [] };
+        }
+        if (statement === "BEGIN") return { rowCount: 0, rows: [] };
         if (statement.startsWith("INSERT INTO admin_login_attempts")) {
           if (!this.attempts.has(values[0])) {
             this.attempts.set(values[0], {
@@ -55,6 +73,7 @@ class SharedAuthPool {
           return { rowCount: 1, rows: [] };
         }
         if (statement.startsWith("SELECT attempts, window_started_at")) {
+          if (statement.includes("FOR UPDATE")) releaseLocks.push(await this.lockAttempt(values[0]));
           const attempt = this.attempts.get(values[0]);
           return { rowCount: 1, rows: [{ ...attempt }] };
         }
@@ -115,6 +134,12 @@ test("admin setup is single-winner and sessions persist across application insta
   const first = await createApplication({ pool, assertDatabase: false });
   const second = await createApplication({ pool, assertDatabase: false });
   t.after(async () => Promise.all([first.close(), second.close()]));
+  const previousVercel = process.env.VERCEL;
+  process.env.VERCEL = "1";
+  t.after(() => {
+    if (previousVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = previousVercel;
+  });
 
   const setupBody = { email: "admin@example.com", password: "a-secure-test-password" };
   const [created, conflict] = await Promise.all([
@@ -124,6 +149,7 @@ test("admin setup is single-winner and sessions persist across application insta
   assert.deepEqual([created.status, conflict.status].sort(), [201, 409]);
   const successful = created.status === 201 ? created : conflict;
   const token = successful.headers["set-cookie"].match(/casa_admin=([a-f\d]{64})/i)[1];
+  assert.match(successful.headers["set-cookie"], /HttpOnly; SameSite=Strict; Path=\/; Max-Age=28800; Secure/);
   const tokenHash = createHash("sha256").update(token).digest("hex");
   const originalExpiry = pool.sessions.get(tokenHash);
 
@@ -131,6 +157,10 @@ test("admin setup is single-winner and sessions persist across application insta
   assert.deepEqual(sharedSession.body, { authenticated: true, setupRequired: false });
   assert.match(sharedSession.headers["set-cookie"], /Max-Age=28800/);
   assert.ok(pool.sessions.get(tokenHash) > originalExpiry);
+
+  pool.sessions.set(tokenHash, new Date(Date.now() - 1));
+  const expiredAccess = await call(second, "GET", "/api/admin/data", { cookie: `casa_admin=${token}` });
+  assert.equal(expiredAccess.status, 401);
 
   const loggedOut = await call(first, "POST", "/api/admin/logout", { cookie: `casa_admin=${token}` });
   assert.equal(loggedOut.status, 200);
@@ -155,6 +185,30 @@ test("admin login lockout is shared and blocks after eight failures in the 15-mi
     ip: "203.0.113.42"
   });
   assert.equal(blocked.status, 429);
+});
+
+test("simultaneous admin login attempts are serialized and protected routes reject anonymous access", async (t) => {
+  const pool = new SharedAuthPool();
+  const application = await createApplication({ pool, assertDatabase: false });
+  t.after(() => application.close());
+
+  const unauthenticated = await call(application, "GET", "/api/admin/data");
+  assert.equal(unauthenticated.status, 401);
+
+  const setup = await call(application, "POST", "/api/admin/setup", {
+    body: { email: "admin@example.com", password: "a-secure-test-password" }
+  });
+  assert.equal(setup.status, 201);
+
+  const attempts = await Promise.all(Array.from({ length: 12 }, () =>
+    call(application, "POST", "/api/admin/login", {
+      body: { email: "admin@example.com", password: "incorrect-password" },
+      ip: "203.0.113.99"
+    })
+  ));
+  assert.equal(attempts.filter(({ status }) => status === 401).length, 8);
+  assert.equal(attempts.filter(({ status }) => status === 429).length, 4);
+  assert.deepEqual([...pool.attempts.values()].map(({ attempts: count }) => count), [8]);
 });
 
 test("PagBank HTTP handler authenticates the exact raw body and enforces the one MiB limit", async (t) => {
@@ -211,7 +265,12 @@ test("Cron handler rejects missing secrets and accepts an authenticated empty ba
   });
   const pool = {
     async query(sql) {
-      assert.match(String(sql), /WITH candidate AS/);
+      const statement = String(sql);
+      if (statement.includes("WITH candidate AS")) return { rowCount: 0, rows: [] };
+      if (statement.includes("FROM admin_sessions") || statement.includes("FROM admin_login_attempts")) {
+        return { rowCount: 0, rows: [] };
+      }
+      assert.fail(`Unexpected SQL in Cron test: ${statement}`);
       return { rowCount: 0, rows: [] };
     }
   };
@@ -227,5 +286,5 @@ test("Cron handler rejects missing secrets and accepts an authenticated empty ba
     headers: { authorization: "Bearer cron-test-secret" }
   });
   assert.equal(authorized.status, 200);
-  assert.deepEqual(authorized.body, { processed: 0 });
+  assert.deepEqual(authorized.body, { processed: 0, cleanup: { sessions: 0, attempts: 0 } });
 });

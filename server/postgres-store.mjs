@@ -64,6 +64,13 @@ function canonicalJson(value) {
   return JSON.stringify(value);
 }
 
+class CheckoutConflictError extends Error {
+  constructor(result) {
+    super("Checkout idempotency key was reused with different content.");
+    this.result = result;
+  }
+}
+
 async function transaction(pool, operation) {
   const client = await pool.connect();
   try {
@@ -79,12 +86,17 @@ async function transaction(pool, operation) {
   }
 }
 
-async function findOrder(executor, orderId, forUpdate = false) {
+async function findOrder(executor, orderId, forUpdate = false, includePagBankRequest = false) {
   const result = await executor.query(
-    `SELECT ${orderColumns} FROM orders WHERE id = $1${forUpdate ? " FOR UPDATE" : ""}`,
+    `SELECT ${orderColumns}${includePagBankRequest ? ", pagbank_request_payload" : ""}
+     FROM orders WHERE id = $1${forUpdate ? " FOR UPDATE" : ""}`,
     [orderId]
   );
-  return result.rows[0] ? mapOrder(result.rows[0]) : null;
+  if (!result.rows[0]) return null;
+  return {
+    ...mapOrder(result.rows[0]),
+    ...(includePagBankRequest ? { encryptedCheckoutPayload: result.rows[0].pagbank_request_payload } : {})
+  };
 }
 
 async function loadOrderItems(executor, orderId) {
@@ -164,6 +176,7 @@ async function useExistingCheckout(client, existing, proposed) {
   return {
     kind: "existing",
     order: existing,
+    encryptedPayload: existing.encryptedCheckoutPayload,
     needsPayment: existing.paymentStatus === "pending" &&
       (!existing.providerPaymentId || !existing.paymentQrCode || !existing.paymentQrCodeBase64)
   };
@@ -240,7 +253,17 @@ async function applyPagBankOrderOnClient(client, providerOrder) {
     current.paymentStatus === updated.paymentStatus &&
     current.status === updated.status &&
     current.stockReleased === updated.stockReleased
-  ) return result;
+  ) {
+    await client.query(
+      `UPDATE orders
+       SET pagbank_reconcile_next_at = CASE
+         WHEN payment_status IN ('approved', 'rejected', 'cancelled', 'canceled', 'expired', 'refunded', 'charged_back')
+         THEN NULL ELSE NOW() + INTERVAL '5 minutes' END
+       WHERE id = $1 AND payment_provider = 'pagbank'`,
+      [current.id]
+    );
+    return result;
+  }
 
   if (!current.stockReleased && updated.stockReleased) {
     const stock = await adjustOrderStock(client, current.id, 1);
@@ -248,7 +271,10 @@ async function applyPagBankOrderOnClient(client, providerOrder) {
   }
   await client.query(
     `UPDATE orders
-     SET payment_status = $2, status = $3, stock_released = $4
+     SET payment_status = $2, status = $3, stock_released = $4,
+         pagbank_reconcile_next_at = CASE
+           WHEN $2 IN ('approved', 'rejected', 'cancelled', 'canceled', 'expired', 'refunded', 'charged_back')
+           THEN NULL ELSE NOW() + INTERVAL '5 minutes' END
      WHERE id = $1`,
     [current.id, updated.paymentStatus, updated.status, updated.stockReleased]
   );
@@ -374,6 +400,16 @@ export async function reserveAdminLoginAttempt(pool, ipHash, now) {
     const current = result.rows[0];
     const windowStartedAt = new Date(current.window_started_at).getTime();
     const windowExpired = !Number.isFinite(windowStartedAt) || now - windowStartedAt >= 15 * 60 * 1000;
+    if (!windowExpired && Number(current.attempts) >= 8) {
+      const blockedUntil = current.blocked_until == null
+        ? new Date(windowStartedAt + 15 * 60 * 1000)
+        : new Date(current.blocked_until);
+      return {
+        attempts: Number(current.attempts),
+        blockedUntil: blockedUntil.getTime(),
+        blocked: true
+      };
+    }
     const next = {
       windowStartedAt: windowExpired ? now : windowStartedAt,
       attempts: windowExpired ? 1 : Number(current.attempts) + 1
@@ -387,12 +423,44 @@ export async function reserveAdminLoginAttempt(pool, ipHash, now) {
        WHERE ip_hash = $1`,
       [ipHash, new Date(next.windowStartedAt), next.attempts, blockedUntil]
     );
-    return { attempts: next.attempts, blockedUntil: blockedUntil?.getTime() ?? null };
+    return { attempts: next.attempts, blockedUntil: blockedUntil?.getTime() ?? null, blocked: false };
   });
 }
 
 export async function clearAdminLoginAttempts(pool, ipHash) {
   await pool.query("DELETE FROM admin_login_attempts WHERE ip_hash = $1", [ipHash]);
+}
+
+export async function cleanupExpiredAdminData(pool, now = new Date(), batchSize = 100) {
+  const limit = Math.min(Math.max(Math.trunc(Number(batchSize) || 100), 1), 100);
+  const sessions = await pool.query(`
+    WITH expired AS (
+      SELECT ctid
+      FROM admin_sessions
+      WHERE expires_at <= $1
+      ORDER BY expires_at
+      LIMIT $2
+      FOR UPDATE SKIP LOCKED
+    )
+    DELETE FROM admin_sessions AS session
+    USING expired
+    WHERE session.ctid = expired.ctid
+  `, [now, limit]);
+  const attempts = await pool.query(`
+    WITH expired AS (
+      SELECT ctid
+      FROM admin_login_attempts
+      WHERE window_started_at <= $1::timestamptz - INTERVAL '15 minutes'
+        AND (blocked_until IS NULL OR blocked_until <= $1)
+      ORDER BY updated_at
+      LIMIT $2
+      FOR UPDATE SKIP LOCKED
+    )
+    DELETE FROM admin_login_attempts AS attempt
+    USING expired
+    WHERE attempt.ctid = expired.ctid
+  `, [now, limit]);
+  return { sessions: sessions.rowCount || 0, attempts: attempts.rowCount || 0 };
 }
 
 export async function upsertProduct(pool, product) {
@@ -417,93 +485,100 @@ export async function upsertProduct(pool, product) {
 }
 
 export async function reserveCheckout(pool, order, pagBankRequest = null) {
-  return transaction(pool, async (client) => {
-    const existing = await findOrder(client, order.id, true);
-    if (existing) return useExistingCheckout(client, existing, order);
-
-    const ids = order.items.map((item) => item.id).sort();
-    const products = await client.query(
-      `SELECT id, price, stock, active
-       FROM products WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE`,
-      [ids]
-    );
-    const byId = new Map(products.rows.map((product) => [product.id, product]));
-    for (const item of order.items) {
-      const product = byId.get(item.id);
-      if (!product || !product.active || product.stock < item.quantity) return { kind: "stock_changed" };
-      if (Math.round(Number(product.price) * 100) !== Math.round(item.unitPrice * 100)) {
-        return { kind: "price_changed" };
+  try {
+    return await transaction(pool, async (client) => {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [order.id]);
+      const existing = await findOrder(client, order.id, true, true);
+      if (existing) {
+        const result = await useExistingCheckout(client, existing, order);
+        if (result.kind === "conflict") throw new CheckoutConflictError(result);
+        return result;
       }
-    }
 
-    const concurrent = await findOrder(client, order.id, true);
-    if (concurrent) return useExistingCheckout(client, concurrent, order);
-
-    for (const item of order.items) {
-      const update = await client.query(
-        `UPDATE products SET stock = stock - $2
-         WHERE id = $1 AND active = TRUE AND stock >= $2
-         RETURNING id`,
-        [item.id, item.quantity]
+      const ids = order.items.map((item) => item.id).sort();
+      const products = await client.query(
+        `SELECT id, price, stock, active
+         FROM products WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE`,
+        [ids]
       );
-      if (!update.rowCount) throw new Error("The locked product stock changed during checkout reservation.");
-    }
+      const byId = new Map(products.rows.map((product) => [product.id, product]));
+      for (const item of order.items) {
+        const product = byId.get(item.id);
+        if (!product || !product.active || product.stock < item.quantity) return { kind: "stock_changed" };
+        if (Math.round(Number(product.price) * 100) !== Math.round(item.unitPrice * 100)) {
+          return { kind: "price_changed" };
+        }
+      }
 
-    await client.query(
-      `INSERT INTO orders
-        (id, created_at, status, customer_json, address_json, items_json,
-         subtotal, shipping, total, payment, payment_pending, tracking_code,
-         privacy_acknowledged, discount, coupon_code, payment_status,
-         payment_preference_id, provider_payment_id, payment_qr_code,
-         payment_qr_code_base64, payment_expires_at, stock_released, payment_provider,
-         payment_idempotency_key, pagbank_request_payload, pagbank_creation_status,
-         stock_reservation_expires_at, pagbank_reconcile_next_at)
-       VALUES
-        ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7, $8, $9, $10,
-         $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, 'pagbank',
-         $23, $24::jsonb, $25, $26, $27)`,
-      [
-        order.id, order.createdAt, order.status, JSON.stringify(order.customer),
-        JSON.stringify(order.address), JSON.stringify(order.items), order.subtotal,
-        order.shipping, order.total, order.payment, order.paymentPendingConfiguration,
-        order.trackingCode, order.privacyAcknowledged, order.discount, order.couponCode,
-        order.paymentStatus, order.paymentPreferenceId, order.providerPaymentId,
-        order.paymentQrCode, order.paymentQrCodeBase64, order.paymentExpiresAt,
-        order.stockReleased,
-        pagBankRequest?.idempotencyKey ?? null,
-        pagBankRequest ? JSON.stringify(pagBankRequest.encryptedPayload) : null,
-        pagBankRequest ? "prepared" : null,
-        pagBankRequest?.reservationExpiresAt ?? null,
-        pagBankRequest?.nextAttemptAt ?? null
-      ]
-    );
-    for (const [lineNumber, item] of order.items.entries()) {
+      for (const item of order.items) {
+        const update = await client.query(
+          `UPDATE products SET stock = stock - $2
+           WHERE id = $1 AND active = TRUE AND stock >= $2
+           RETURNING id`,
+          [item.id, item.quantity]
+        );
+        if (!update.rowCount) throw new Error("The locked product stock changed during checkout reservation.");
+      }
+
       await client.query(
-        `INSERT INTO order_items (order_id, line_number, product_id, name, quantity, unit_price)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
-        [order.id, lineNumber, item.id, item.name, item.quantity, item.unitPrice]
+        `INSERT INTO orders
+          (id, created_at, status, customer_json, address_json, items_json,
+           subtotal, shipping, total, payment, payment_pending, tracking_code,
+           privacy_acknowledged, discount, coupon_code, payment_status,
+           payment_preference_id, provider_payment_id, payment_qr_code,
+           payment_qr_code_base64, payment_expires_at, stock_released, payment_provider,
+           payment_idempotency_key, pagbank_request_payload, pagbank_creation_status,
+           stock_reservation_expires_at, pagbank_reconcile_next_at)
+         VALUES
+          ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7, $8, $9, $10,
+           $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, 'pagbank',
+           $23, $24::jsonb, $25, $26, $27)`,
+        [
+          order.id, order.createdAt, order.status, JSON.stringify(order.customer),
+          JSON.stringify(order.address), JSON.stringify(order.items), order.subtotal,
+          order.shipping, order.total, order.payment, order.paymentPendingConfiguration,
+          order.trackingCode, order.privacyAcknowledged, order.discount, order.couponCode,
+          order.paymentStatus, order.paymentPreferenceId, order.providerPaymentId,
+          order.paymentQrCode, order.paymentQrCodeBase64, order.paymentExpiresAt,
+          order.stockReleased,
+          pagBankRequest?.idempotencyKey ?? null,
+          pagBankRequest ? JSON.stringify(pagBankRequest.encryptedPayload) : null,
+          pagBankRequest ? "prepared" : null,
+          pagBankRequest?.reservationExpiresAt ?? null,
+          pagBankRequest?.nextAttemptAt ?? null
+        ]
       );
-    }
-    return { kind: "created", needsPayment: true, order: mapOrder({
-      ...order,
-      created_at: order.createdAt,
-      payment_provider: "pagbank",
-      payment_pending: order.paymentPendingConfiguration,
-      customer_json: order.customer,
-      address_json: order.address,
-      items_json: order.items,
-      tracking_code: order.trackingCode,
-      privacy_acknowledged: order.privacyAcknowledged,
-      coupon_code: order.couponCode,
-      payment_status: order.paymentStatus,
-      payment_preference_id: order.paymentPreferenceId,
-      provider_payment_id: order.providerPaymentId,
-      payment_qr_code: order.paymentQrCode,
-      payment_qr_code_base64: order.paymentQrCodeBase64,
-      payment_expires_at: order.paymentExpiresAt,
-      stock_released: order.stockReleased
-    }) };
-  });
+      for (const [lineNumber, item] of order.items.entries()) {
+        await client.query(
+          `INSERT INTO order_items (order_id, line_number, product_id, name, quantity, unit_price)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [order.id, lineNumber, item.id, item.name, item.quantity, item.unitPrice]
+        );
+      }
+      return { kind: "created", needsPayment: true, order: mapOrder({
+        ...order,
+        created_at: order.createdAt,
+        payment_provider: "pagbank",
+        payment_pending: order.paymentPendingConfiguration,
+        customer_json: order.customer,
+        address_json: order.address,
+        items_json: order.items,
+        tracking_code: order.trackingCode,
+        privacy_acknowledged: order.privacyAcknowledged,
+        coupon_code: order.couponCode,
+        payment_status: order.paymentStatus,
+        payment_preference_id: order.paymentPreferenceId,
+        provider_payment_id: order.providerPaymentId,
+        payment_qr_code: order.paymentQrCode,
+        payment_qr_code_base64: order.paymentQrCodeBase64,
+        payment_expires_at: order.paymentExpiresAt,
+        stock_released: order.stockReleased
+      }) };
+    });
+  } catch (error) {
+    if (error instanceof CheckoutConflictError) return error.result;
+    throw error;
+  }
 }
 
 export async function persistPagBankRequest(pool, orderId, {
@@ -556,16 +631,57 @@ export async function persistPagBankRequest(pool, orderId, {
   });
 }
 
-export async function markPagBankAttemptIndeterminate(pool, orderId, retryAt, { countAttempt = true } = {}) {
-  await pool.query(
+export async function claimPagBankCheckout(pool, orderId, now, leaseUntil) {
+  const result = await pool.query(
+    `UPDATE orders
+     SET pagbank_reconcile_lease_until = $3,
+         pagbank_reconcile_attempts = pagbank_reconcile_attempts + 1
+     WHERE id = $1 AND payment_provider = 'pagbank'
+       AND payment_status = 'pending' AND stock_released = FALSE
+       AND payment_idempotency_key IS NOT NULL AND pagbank_request_payload IS NOT NULL
+       AND (provider_payment_id IS NOT NULL OR pagbank_creation_status = 'prepared'
+            OR pagbank_reconcile_next_at <= $2)
+       AND (pagbank_reconcile_lease_until IS NULL OR pagbank_reconcile_lease_until <= $2)
+     RETURNING pagbank_reconcile_attempts`,
+    [orderId, now, leaseUntil]
+  );
+  return result.rows[0]?.pagbank_reconcile_attempts ?? null;
+}
+
+export async function renewPagBankReconciliation(pool, orderId, leaseAttempt, now, leaseUntil) {
+  const result = await pool.query(
+    `UPDATE orders
+     SET pagbank_reconcile_lease_until = $4
+     WHERE id = $1 AND pagbank_reconcile_attempts = $2
+       AND pagbank_reconcile_lease_until > $3
+       AND payment_provider = 'pagbank' AND payment_status IN ('pending', 'authorized', 'in_process', 'in_mediation')
+     RETURNING id`,
+    [orderId, leaseAttempt, now, leaseUntil]
+  );
+  return result.rowCount === 1;
+}
+
+export async function markPagBankAttemptIndeterminate(pool, orderId, retryAt, {
+  countAttempt = true,
+  leaseAttempt = null
+} = {}) {
+  const leaseCondition = leaseAttempt == null
+    ? ""
+    : "AND pagbank_reconcile_attempts = $4 AND pagbank_reconcile_lease_until > NOW()";
+  const values = [orderId, retryAt, countAttempt ? 1 : 0];
+  if (leaseAttempt != null) values.push(leaseAttempt);
+  const result = await pool.query(
     `UPDATE orders
      SET pagbank_creation_status = 'indeterminate',
          pagbank_reconcile_next_at = $2,
          pagbank_reconcile_lease_until = NULL,
          pagbank_reconcile_attempts = pagbank_reconcile_attempts + $3
-     WHERE id = $1 AND payment_provider = 'pagbank' AND payment_status = 'pending'`,
-    [orderId, retryAt, countAttempt ? 1 : 0]
+     WHERE id = $1 AND payment_provider = 'pagbank' AND payment_status = 'pending'
+       ${leaseCondition}
+     RETURNING id`,
+    values
   );
+  return result.rowCount === 1;
 }
 
 export async function claimPagBankReconciliation(pool, now, leaseUntil) {
@@ -608,21 +724,48 @@ export async function claimPagBankReconciliation(pool, now, leaseUntil) {
   };
 }
 
-export async function finishPagBankReconciliation(pool, orderId, nextAttemptAt) {
-  await pool.query(
+export async function finishPagBankReconciliation(pool, orderId, nextAttemptAt, { leaseAttempt = null } = {}) {
+  const leaseCondition = leaseAttempt == null
+    ? ""
+    : "AND pagbank_reconcile_attempts = $3 AND pagbank_reconcile_lease_until > NOW()";
+  const values = leaseAttempt == null
+    ? [orderId, nextAttemptAt]
+    : [orderId, nextAttemptAt, leaseAttempt];
+  const result = await pool.query(
     `UPDATE orders
      SET pagbank_reconcile_lease_until = NULL,
          pagbank_reconcile_next_at = $2
-     WHERE id = $1 AND payment_provider = 'pagbank'`,
-    [orderId, nextAttemptAt]
+     WHERE id = $1 AND payment_provider = 'pagbank'
+       ${leaseCondition}
+     RETURNING id`,
+    values
   );
+  return result.rowCount === 1;
 }
 
-export async function savePagBankPayment(pool, orderId, pix) {
+async function lockPagBankLease(client, orderId, leaseAttempt) {
+  const lease = await client.query(
+    `SELECT id
+     FROM orders
+     WHERE id = $1 AND payment_provider = 'pagbank'
+       AND pagbank_reconcile_attempts = $2 AND pagbank_reconcile_lease_until > NOW()
+     FOR UPDATE`,
+    [orderId, leaseAttempt]
+  );
+  return lease.rowCount === 1;
+}
+
+export async function savePagBankPayment(pool, orderId, pix, { leaseAttempt = null } = {}) {
   return transaction(pool, async (client) => {
+    if (leaseAttempt != null && !await lockPagBankLease(client, orderId, leaseAttempt)) return false;
     const order = await findOrder(client, orderId, true);
     if (!order || order.paymentProvider !== "pagbank" ||
         (order.providerPaymentId && order.providerPaymentId !== pix.id)) return false;
+    const leaseCondition = leaseAttempt == null
+      ? ""
+      : "AND pagbank_reconcile_attempts = $6 AND pagbank_reconcile_lease_until > NOW()";
+    const values = [orderId, pix.id, pix.providerStatus, pix.qrCode, pix.qrCodeBase64];
+    if (leaseAttempt != null) values.push(leaseAttempt);
     const result = await client.query(
       `UPDATE orders
        SET provider_payment_id = $2,
@@ -630,23 +773,28 @@ export async function savePagBankPayment(pool, orderId, pix) {
            payment_qr_code_base64 = COALESCE($5, payment_qr_code_base64),
            pagbank_provider_status = $3,
            pagbank_creation_status = 'created',
-           pagbank_reconcile_next_at = CASE
-             WHEN $3 IN ('PAID', 'DECLINED', 'CANCELED', 'CANCELLED', 'EXPIRED', 'REFUNDED', 'CHARGEBACK', 'CHARGED_BACK')
-             THEN NULL ELSE NOW() + INTERVAL '5 minutes' END
+           pagbank_reconcile_next_at = NOW() + INTERVAL '5 minutes'
        WHERE id = $1 AND payment_provider = 'pagbank'
-         AND (provider_payment_id IS NULL OR provider_payment_id = $2)`,
-      [orderId, pix.id, pix.providerStatus, pix.qrCode, pix.qrCodeBase64]
+           AND (provider_payment_id IS NULL OR provider_payment_id = $2)
+           ${leaseCondition}`,
+      values
     );
     return result.rowCount === 1;
   });
 }
 
-export async function savePagBankQrImage(pool, orderId, qrCodeBase64) {
+export async function savePagBankQrImage(pool, orderId, qrCodeBase64, { leaseAttempt = null } = {}) {
+  const leaseCondition = leaseAttempt == null
+    ? ""
+    : "AND pagbank_reconcile_attempts = $3 AND pagbank_reconcile_lease_until > NOW()";
+  const values = [orderId, qrCodeBase64];
+  if (leaseAttempt != null) values.push(leaseAttempt);
   const result = await pool.query(
     `UPDATE orders
      SET payment_qr_code_base64 = $2
-     WHERE id = $1 AND payment_provider = 'pagbank' AND provider_payment_id IS NOT NULL`,
-    [orderId, qrCodeBase64]
+     WHERE id = $1 AND payment_provider = 'pagbank' AND provider_payment_id IS NOT NULL
+       ${leaseCondition}`,
+    values
   );
   return result.rowCount === 1;
 }
@@ -655,8 +803,45 @@ export async function applyMercadoPagoPayment(pool, paymentId, providerPayment) 
   return transaction(pool, (client) => applyMercadoPagoPaymentOnClient(client, paymentId, providerPayment));
 }
 
-export async function applyPagBankOrder(pool, providerOrder) {
-  return transaction(pool, (client) => applyPagBankOrderOnClient(client, providerOrder));
+export async function applyMercadoPagoWebhookPayment(pool, paymentId, providerPayment, leaseAttempt, now = Date.now()) {
+  return transaction(pool, async (client) => {
+    const lease = await client.query(
+      `SELECT payment_id
+       FROM mercadopago_webhooks
+       WHERE payment_id = $1 AND status = 'processing'
+         AND attempts = $2 AND lease_until > $3
+       FOR UPDATE`,
+      [paymentId, leaseAttempt, now]
+    );
+    if (!lease.rowCount) return { kind: "lease_lost" };
+
+    const result = await applyMercadoPagoPaymentOnClient(client, paymentId, providerPayment);
+    if (!result) {
+      await client.query(
+        `UPDATE mercadopago_webhooks
+         SET status = 'ignored', lease_until = NULL, last_error = 'payment_mismatch'
+         WHERE payment_id = $1 AND attempts = $2`,
+        [paymentId, leaseAttempt]
+      );
+      return { kind: "ignored" };
+    }
+
+    await client.query(
+      `UPDATE mercadopago_webhooks
+       SET status = 'completed', lease_until = NULL, last_error = NULL
+       WHERE payment_id = $1 AND attempts = $2`,
+      [paymentId, leaseAttempt]
+    );
+    return { kind: "completed", result };
+  });
+}
+
+export async function applyPagBankOrder(pool, providerOrder, { leaseAttempt = null } = {}) {
+  return transaction(pool, async (client) => {
+    const orderId = String(providerOrder.reference_id || "");
+    if (leaseAttempt != null && !await lockPagBankLease(client, orderId, leaseAttempt)) return null;
+    return applyPagBankOrderOnClient(client, providerOrder);
+  });
 }
 
 export async function recordPagBankWebhook(pool, {

@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 
 export const PAGBANK_API_ORIGIN = "https://sandbox.api.pagseguro.com";
 export const PAGBANK_WEBHOOK_PATH = "/api/webhooks/pagbank";
+const requestTimeoutMs = 8000;
 
 function getSettings(env) {
   const accessToken = String(env.PAGBANK_ACCESS_TOKEN || "").trim();
@@ -182,7 +183,7 @@ export async function submitPagBankPixRequest(request, order, config, { fetchImp
       "x-idempotency-key": request.idempotencyKey
     },
     body: request.body,
-    signal: AbortSignal.timeout(15000)
+    signal: AbortSignal.timeout(requestTimeoutMs)
   });
   const createdOrder = await readJsonResponse(response, "criar o pedido Pix");
   getPagBankPixDetails(createdOrder, order, config, request.expirationDate);
@@ -236,7 +237,7 @@ export async function fetchPagBankQrImage(imageUrl, config, { fetchImpl = fetch 
       Authorization: `Bearer ${config.accessToken}`,
       Accept: "image/png"
     },
-    signal: AbortSignal.timeout(15000)
+    signal: AbortSignal.timeout(requestTimeoutMs)
   });
   if (!imageResponse.ok || !String(imageResponse.headers.get("content-type") || "").toLowerCase().startsWith("image/png")) {
     throw new Error("Não foi possível obter a imagem do QR Code Pix do PagBank.");
@@ -274,7 +275,7 @@ export async function fetchPagBankOrder(orderId, config, { fetchImpl = fetch } =
       Authorization: `Bearer ${config.accessToken}`,
       Accept: "application/json"
     },
-    signal: AbortSignal.timeout(10000)
+    signal: AbortSignal.timeout(requestTimeoutMs)
   });
   return readJsonResponse(response, "consultar o pedido");
 }

@@ -55,10 +55,24 @@ class FakeWebhookPool {
       return { rowCount: 1, rows: [{ payment_id: job.payment_id, attempts: job.attempts }] };
     }
 
-    if (sql.includes("UPDATE mercadopago_webhooks")) {
-      const [id, status, nextAttemptAt, lastError] = values;
+    if (sql.includes("SET lease_until = $4")) {
+      const [id, attempt, now, leaseUntil] = values;
       const job = this.jobs.get(id);
-      if (!job || job.status !== "processing") return { rowCount: 0, rows: [] };
+      if (!job || job.status !== "processing" ||
+          job.attempts !== Number(attempt) || job.lease_until <= now) {
+        return { rowCount: 0, rows: [] };
+      }
+      job.lease_until = leaseUntil;
+      return { rowCount: 1, rows: [{ payment_id: id }] };
+    }
+
+    if (sql.includes("SET status = $2")) {
+      const [id, status, nextAttemptAt, lastError, attempt, now] = values;
+      const job = this.jobs.get(id);
+      if (!job || job.status !== "processing" ||
+          job.attempts !== Number(attempt) || job.lease_until <= now) {
+        return { rowCount: 0, rows: [] };
+      }
       Object.assign(job, {
         status,
         lease_until: null,
@@ -379,4 +393,85 @@ test("serverless Mercado Pago batches stop at their configured bound without sch
   assert.equal(await worker.runBatch(2), 2);
   assert.equal([...pool.jobs.values()].filter((job) => job.status === "ignored").length, 2);
   assert.equal([...pool.jobs.values()].filter((job) => job.status === "pending").length, 3);
+});
+
+test("Mercado Pago heartbeat renews a lease during a slow provider lookup", async (t) => {
+  const pool = new FakeWebhookPool();
+  let clock = 1000;
+  let signalStarted;
+  let resolveLookup;
+  const started = new Promise((resolve) => { signalStarted = resolve; });
+  const lookup = new Promise((resolve) => { resolveLookup = resolve; });
+  const worker = createMercadoPagoWebhookWorker({
+    pool,
+    autoSchedule: false,
+    heartbeatInterval: 2,
+    now: () => clock,
+    fetchPayment: async () => {
+      signalStarted();
+      return lookup;
+    },
+    applyPayment: async () => true,
+    logger: { warn() {}, error() {} }
+  });
+  t.after(() => worker.stop());
+
+  await enqueueMercadoPagoWebhook(pool, paymentId, clock);
+  const execution = worker.runBatch(1);
+  await started;
+  clock = 20000;
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.ok(pool.jobs.get(paymentId).lease_until > 31000);
+
+  clock = 32000;
+  resolveLookup(confirmedPayment());
+  await execution;
+  assert.equal(pool.jobs.get(paymentId).status, "completed");
+  assert.equal(pool.jobs.get(paymentId).attempts, 1);
+});
+
+test("an expired Mercado Pago lease cannot let an old execution overwrite a newer claim", async (t) => {
+  const pool = new FakeWebhookPool();
+  let clock = 1000;
+  let signalStarted;
+  let resolveOldLookup;
+  const started = new Promise((resolve) => { signalStarted = resolve; });
+  const oldLookup = new Promise((resolve) => { resolveOldLookup = resolve; });
+  let applied = 0;
+  const firstWorker = createMercadoPagoWebhookWorker({
+    pool,
+    autoSchedule: false,
+    now: () => clock,
+    fetchPayment: async () => {
+      signalStarted();
+      return oldLookup;
+    },
+    applyPayment: async () => { applied += 1; return true; },
+    logger: { warn() {}, error() {} }
+  });
+  const secondWorker = createMercadoPagoWebhookWorker({
+    pool,
+    autoSchedule: false,
+    now: () => clock,
+    fetchPayment: async () => confirmedPayment(),
+    applyPayment: async () => { applied += 1; return true; },
+    logger: { warn() {}, error() {} }
+  });
+  t.after(() => {
+    firstWorker.stop();
+    secondWorker.stop();
+  });
+
+  await enqueueMercadoPagoWebhook(pool, paymentId, clock);
+  const oldExecution = firstWorker.runBatch(1);
+  await started;
+  clock = 32000;
+  await secondWorker.runBatch(1);
+  resolveOldLookup(confirmedPayment());
+  await oldExecution;
+
+  const job = pool.jobs.get(paymentId);
+  assert.equal(job.status, "completed");
+  assert.equal(job.attempts, 2);
+  assert.equal(applied, 1);
 });

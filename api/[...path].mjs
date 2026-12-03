@@ -2,7 +2,7 @@ import { getVercelApplication, sendInitializationError } from "../server/vercel-
 
 export const config = {
   api: { bodyParser: false },
-  maxDuration: 30
+  maxDuration: 60
 };
 
 export default async function handler(request, response) {

@@ -5,6 +5,10 @@ import {
   createPagBankReconciliationWorker,
   reconcilePagBankOrder
 } from "./pagbank-reconciliation.mjs";
+import {
+  claimPagBankReconciliation,
+  renewPagBankReconciliation
+} from "./postgres-store.mjs";
 import { PAGBANK_API_ORIGIN, preparePagBankPixRequest } from "./pagbank.mjs";
 
 const config = {
@@ -103,6 +107,9 @@ function reconciliationPool(initialStatus = "pending") {
       row.stock_released = values[3];
       return { rowCount: 1, rows: [] };
     }
+    if (statement.startsWith("UPDATE orders SET pagbank_reconcile_next_at")) {
+      return { rowCount: 1, rows: [] };
+    }
     if (statement.startsWith("UPDATE orders SET pagbank_reconcile_lease_until")) {
       row.pagbank_reconcile_next_at = values[1];
       return { rowCount: 1, rows: [] };
@@ -197,6 +204,12 @@ test("serverless PagBank batches are bounded and persist retry state for claimed
           }]
         };
       }
+      if (statement.startsWith("UPDATE orders SET pagbank_reconcile_lease_until = $4")) {
+        return { rowCount: 1, rows: [{ id: "CN-ORDER" }] };
+      }
+      if (statement.startsWith("UPDATE orders SET pagbank_reconcile_lease_until = NULL")) {
+        return { rowCount: 1, rows: [{ id: "CN-ORDER" }] };
+      }
       if (statement.startsWith("UPDATE orders SET pagbank_creation_status")) {
         retries += 1;
         return { rowCount: 1, rows: [] };
@@ -209,11 +222,83 @@ test("serverless PagBank batches are bounded and persist retry state for claimed
     getConfig: () => null,
     getEncryptionKey: () => null,
     autoSchedule: false,
-    logger: { error() {} }
+    logger: { error() {}, warn() {} }
   });
   t.after(() => worker.stop());
 
   assert.equal(await worker.runBatch(2), 2);
   assert.equal(claims, 2);
   assert.equal(retries, 2);
+});
+
+test("PagBank lease claims serialize, heartbeat renews, and expired owners are fenced", async () => {
+  const state = {
+    attempts: 0,
+    leaseUntil: null,
+    dueAt: new Date("2026-12-02T18:00:00.000Z")
+  };
+  const pool = {
+    async query(sql, values = []) {
+      const statement = String(sql).replace(/\s+/g, " ").trim();
+      if (statement.startsWith("WITH candidate AS")) {
+        const [claimNow, leaseUntil] = values;
+        if (state.dueAt > claimNow || (state.leaseUntil && state.leaseUntil > claimNow)) {
+          return { rowCount: 0, rows: [] };
+        }
+        state.attempts += 1;
+        state.leaseUntil = leaseUntil;
+        return {
+          rowCount: 1,
+          rows: [{
+            id: order.id,
+            provider_payment_id: providerOrderId,
+            payment_idempotency_key: order.id,
+            pagbank_request_payload: {},
+            payment_expires_at: new Date("2026-12-03T18:00:00.000Z"),
+            pagbank_reconcile_attempts: state.attempts,
+            total: "20.00",
+            payment_status: "pending"
+          }]
+        };
+      }
+      if (statement.startsWith("UPDATE orders SET pagbank_reconcile_lease_until = $4")) {
+        const [orderId, attempt, renewAt, leaseUntil] = values;
+        if (orderId !== order.id || state.attempts !== Number(attempt) || state.leaseUntil <= renewAt) {
+          return { rowCount: 0, rows: [] };
+        }
+        state.leaseUntil = leaseUntil;
+        return { rowCount: 1, rows: [{ id: order.id }] };
+      }
+      throw new Error(`Unexpected lease SQL: ${statement}`);
+    }
+  };
+  const startedAt = new Date("2026-12-02T18:00:01.000Z");
+  const [first, simultaneous] = await Promise.all([
+    claimPagBankReconciliation(pool, startedAt, new Date(startedAt.getTime() + 30000)),
+    claimPagBankReconciliation(pool, startedAt, new Date(startedAt.getTime() + 30000))
+  ]);
+  assert.equal([first, simultaneous].filter(Boolean).length, 1);
+  assert.equal(state.attempts, 1);
+
+  const leaseRenewed = await renewPagBankReconciliation(
+    pool,
+    order.id,
+    1,
+    new Date("2026-12-02T18:00:10.000Z"),
+    new Date("2026-12-02T18:00:40.000Z")
+  );
+  assert.equal(leaseRenewed, true);
+  const recovered = await claimPagBankReconciliation(
+    pool,
+    new Date("2026-12-02T18:00:41.000Z"),
+    new Date("2026-12-02T18:01:11.000Z")
+  );
+  assert.equal(recovered.attempts, 2);
+  assert.equal(await renewPagBankReconciliation(
+    pool,
+    order.id,
+    1,
+    new Date("2026-12-02T18:00:42.000Z"),
+    new Date("2026-12-02T18:01:12.000Z")
+  ), false);
 });

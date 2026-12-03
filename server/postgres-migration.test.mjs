@@ -258,7 +258,7 @@ test("PostgreSQL migrations are versioned, ordered, and roll back a failed versi
   assert.equal(failureStatements.at(-1), "SELECT pg_advisory_unlock($1::bigint)");
 });
 
-test("PostgreSQL rollback refuses non-empty databases and reverts only the latest empty version", async () => {
+test("PostgreSQL rollback refuses data in tables affected by the latest migration", async () => {
   const directory = resolve(import.meta.dirname, "db", "migrations");
   const protectedClient = {
     async query(sql) {
@@ -279,7 +279,7 @@ test("PostgreSQL rollback refuses non-empty databases and reverts only the lates
   };
   await assert.rejects(
     runPostgresMigrations(protectedClient, { direction: "down", directory }),
-    /application data exists/
+    /data exists in admin_sessions/
   );
 
   const statements = [];
@@ -305,4 +305,51 @@ test("PostgreSQL rollback refuses non-empty databases and reverts only the lates
   ]);
   assert.ok(statements.some((statement) => statement.includes("DROP TABLE IF EXISTS admin_sessions")));
   assert.ok(statements.includes("COMMIT"));
+});
+
+test("migration 005 rollback ignores unrelated legacy data but protects both new auth tables", async () => {
+  const directory = resolve(import.meta.dirname, "db", "migrations");
+  const appliedVersions = [
+    "001_initial_schema",
+    "002_payment_provider_and_import_tracking",
+    "003_runtime_postgres_webhooks",
+    "004_pagbank_reconciliation",
+    "005_serverless_admin_auth"
+  ];
+  const rollbackClient = (nonEmptyTables) => {
+    const checkedTables = [];
+    return {
+      checkedTables,
+      async query(sql, values = []) {
+        const statement = String(sql).trim();
+        if (statement === "SELECT version FROM schema_migrations ORDER BY version") {
+          return { rows: appliedVersions.map((version) => ({ version })) };
+        }
+        if (statement.startsWith("SELECT to_regclass")) {
+          const table = values[0].replace("public.", "");
+          checkedTables.push(table);
+          return { rows: [{ exists: true }] };
+        }
+        if (statement.startsWith("SELECT COUNT(*)")) {
+          const table = /FROM "([^"]+)"/.exec(statement)?.[1];
+          return { rows: [{ count: nonEmptyTables.has(table) ? "1" : "0" }] };
+        }
+        return { rows: [], rowCount: 0 };
+      }
+    };
+  };
+
+  const oldDataClient = rollbackClient(new Set(["orders", "admins", "products"]));
+  assert.deepEqual(await runPostgresMigrations(oldDataClient, { direction: "down", directory }), [
+    "005_serverless_admin_auth"
+  ]);
+  assert.deepEqual(oldDataClient.checkedTables, ["admin_sessions", "admin_login_attempts"]);
+
+  for (const table of ["admin_sessions", "admin_login_attempts"]) {
+    const client = rollbackClient(new Set([table]));
+    await assert.rejects(
+      runPostgresMigrations(client, { direction: "down", directory }),
+      new RegExp(`data exists in ${table}`)
+    );
+  }
 });

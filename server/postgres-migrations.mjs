@@ -4,19 +4,13 @@ import { fileURLToPath } from "node:url";
 
 const migrationDirectory = resolve(dirname(fileURLToPath(import.meta.url)), "db", "migrations");
 const advisoryLockKey = "48482022001";
-const protectedTables = [
-  "products",
-  "orders",
-  "order_items",
-  "admins",
-  "admin_sessions",
-  "admin_login_attempts",
-  "app_migrations",
-  "mercadopago_webhooks",
-  "pagbank_webhooks",
-  "sqlite_migration_sources",
-  "sqlite_migration_conflicts"
-];
+const rollbackDataTables = {
+  "001_initial_schema": ["products", "orders", "order_items", "admins", "app_migrations", "mercadopago_webhooks"],
+  "002_payment_provider_and_import_tracking": ["orders", "sqlite_migration_sources", "sqlite_migration_conflicts"],
+  "003_runtime_postgres_webhooks": ["pagbank_webhooks"],
+  "004_pagbank_reconciliation": ["orders"],
+  "005_serverless_admin_auth": ["admin_sessions", "admin_login_attempts"]
+};
 
 async function loadMigrations(directory) {
   const files = await readdir(directory);
@@ -39,8 +33,10 @@ async function loadMigrations(directory) {
     });
 }
 
-async function assertApplicationTablesEmpty(client) {
-  for (const table of protectedTables) {
+async function assertRollbackDataEmpty(client, migration) {
+  const tables = rollbackDataTables[migration.version];
+  if (!tables) throw new Error(`Rollback safety checks are not defined for migration ${migration.version}.`);
+  for (const table of tables) {
     const result = await client.query(
       "SELECT to_regclass($1) IS NOT NULL AS exists",
       [`public.${table}`]
@@ -48,7 +44,7 @@ async function assertApplicationTablesEmpty(client) {
     if (!result.rows[0]?.exists) continue;
     const count = await client.query(`SELECT COUNT(*)::bigint AS count FROM "${table}"`);
     if (BigInt(count.rows[0].count) > 0n) {
-      throw new Error("Rollback refused because application data exists; preserve the data before changing schema.");
+      throw new Error(`Rollback refused because data exists in ${table}; preserve it before changing schema.`);
     }
   }
 }
@@ -93,7 +89,7 @@ export async function runPostgresMigrations(client, { direction = "up", director
     if (!latest) return [];
     const migration = migrations.find((candidate) => candidate.version === latest);
     if (!migration) throw new Error(`Applied migration ${latest} has no matching migration files.`);
-    await assertApplicationTablesEmpty(client);
+    await assertRollbackDataEmpty(client, migration);
     await client.query("BEGIN");
     try {
       await client.query(migration.down);

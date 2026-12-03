@@ -15,7 +15,7 @@ O build não conecta ao banco e não executa migrations. O runtime verifica a ve
 
 ## Desenvolvimento
 
-1. Use Node.js 22.9 ou superior.
+1. Use Node.js 22.x.
 2. Execute `npm ci`.
 3. Copie `.env.example` para `.env` e preencha as configurações locais com credenciais de teste e um banco de desenvolvimento isolado.
 4. Aplique migrations apenas após conferir a URL de desenvolvimento e confirmar backup: `npm run db:migrate -- --apply`.
@@ -90,10 +90,14 @@ As transações PostgreSQL, bloqueios `FOR UPDATE` e `SKIP LOCKED`, reservas de 
 
 As Functions desativam body parsing automático. O webhook PagBank verifica a assinatura sobre os bytes originais do corpo, com limite de 1 MiB. Mercado Pago legado continua com HMAC, fila durável e consulta autenticada ao provedor. Endpoints Cron adicionais:
 
-- `GET /api/cron/mercadopago`: consome até três jobs Mercado Pago por execução.
-- `GET /api/cron/pagbank`: reconcilia até três pedidos PagBank por execução.
+- `GET /api/cron/mercadopago`: consome um job Mercado Pago por execução.
+- `GET /api/cron/pagbank`: reconcilia um pedido PagBank por execução.
 
-Ambos exigem `CRON_SECRET`; leases persistidos permitem retomada após interrupções e impedem que execuções concorrentes processem o mesmo job. A frequência configurada é um minuto para Mercado Pago e cinco minutos para PagBank. Confira limites de frequência/duração do plano Vercel escolhido.
+Ambos exigem `CRON_SECRET`; leases persistidos são renovados durante o trabalho e usam um contador de geração para impedir que uma execução antiga sobrescreva uma nova. Cada chamada Cron trabalha em um job, reduzindo o risco de exceder a duração da Function. As Functions têm `maxDuration: 60` segundos; a [documentação atual da Vercel](https://vercel.com/docs/functions/limitations) indica limite de 300 segundos no plano Hobby com Fluid Compute. As frequências configuradas (um minuto para Mercado Pago e cinco minutos para PagBank) exigem Pro ou Enterprise: no Hobby, Cron só aceita execução diária, com precisão horária. Como não foi confirmado qual plano será usado, a preparação para Preview não pode ser aprovada até confirmar compatibilidade; reduzir para diário comprometeria a reconciliação de pagamentos. Consulte os [limites de Cron por plano](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing).
+
+O checkout usa chamadas PagBank limitadas a oito segundos cada e persiste pedido, reserva, payload cifrado e chave idempotente antes da chamada externa. Interrupções deixam a tentativa recuperável pela reconciliação; a confirmação da cobrança e a liberação do estoque dependem do estado consultado ao provedor. A duração máxima da Function e os limites de execução do plano/projeto continuam sendo verificados no Preview.
+
+Após cada lote Cron, a aplicação tenta remover no máximo 100 sessões já expiradas e 100 registros de rate limit cuja janela e bloqueio terminaram. A limpeza usa `SKIP LOCKED` e não toca sessões válidas nem tentativas dentro da janela ativa.
 
 A Vercel invoca os Cron Jobs na URL do deployment **Production**, não no Preview. No Preview, as Functions podem ser chamadas manualmente com o segredo para validar comportamento; o agendamento automático só passa a rodar quando houver deployment Production e Cron habilitado. Como pagamentos reais permanecem desativados, não use essa promoção apenas para validar credenciais de teste: faça a validação isolada antes de habilitar qualquer operação comercial.
 
@@ -108,12 +112,15 @@ As cotas de inventário e validação de preço seguem transacionais no PostgreS
 ## Verificação local
 
 - `npm test`: testes unitários de PagBank, Mercado Pago legado, store/migrations e adaptador serverless.
+- `npm run test:postgres`: testes opt-in contra PostgreSQL descartável; exige `TEST_DATABASE_URL` e confirmação `TEST_DATABASE_DISPOSABLE`, não aplica migrations e remove somente os dados que cria.
 - `npm run build`: TypeScript e bundle estático Vite em `dist/`.
 - `npm start`: inicia o servidor local e workers com suporte a timers.
 - `npm run db:migrate`: lista migrations sem aplicar.
 - `npm run db:migrate -- --apply`: aplicação manual e explícita das migrations.
 
 Os testes que dependem de PostgreSQL real devem ser executados contra um banco de Preview isolado, nunca contra dados reais.
+
+O checklist de painel Vercel, variáveis por ambiente, guardas para PostgreSQL isolado e roteiros manuais dos provedores está em [docs/preview-validation.md](./docs/preview-validation.md). Esses roteiros não foram executados nesta preparação.
 
 ## Deploy Preview na Vercel
 
