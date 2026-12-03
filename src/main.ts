@@ -37,7 +37,7 @@ type Order = {
 };
 
 const FREE_SHIPPING_OPTIONS: ShippingOption[] = [
-  { id: "standard", name: "Entrega padrão — grátis na Promoção de Natal", price: 0, days: "3 a 7 dias, independentemente da região (estimativa)" }
+  { id: "standard", name: "Entrega padrão — grátis na Promoção de Natal", price: 0, days: "Prazo confirmado conforme o CEP" }
 ];
 const app = document.querySelector<HTMLDivElement>("#app")!;
 const money = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
@@ -165,13 +165,17 @@ function persistCart() {
 }
 
 function productCard(product: Product) {
+  const discountPercent = product.compareAt && product.compareAt > product.price
+    ? Math.round((product.compareAt - product.price) / product.compareAt * 100)
+    : 0;
   const outOfStock = product.stock < 1;
   return `<article class="product-card">
-    <button class="product-photo" data-action="product-gallery" data-id="${e(product.id)}" aria-label="Ver fotos de ${e(product.name)}">
+    <button class="product-photo" data-action="product-gallery" data-id="${e(product.id)}" aria-label="Ver detalhes e fotos de ${e(product.name)}">
       <img src="${e(safeImage(product.image))}" alt="${e(product.name)}" loading="lazy" />
       <span class="photo-fallback" aria-hidden="true">${["🎄", "✨", "💡", "🌿", "🎅", "✧", "🕯️", "🎁"][state.categories.indexOf(product.category)] || "✦"}</span>
       ${product.badge ? `<span class="product-badge">${e(product.badge)}</span>` : ""}
       <span class="photo-category">${e(product.category)}</span>
+      <span class="photo-view-hint">Ver detalhes</span>
       ${product.images.length > 1 ? `<span class="photo-count">${product.images.length} fotos</span>` : ""}
     </button>
     <div class="product-info">
@@ -179,12 +183,13 @@ function productCard(product: Product) {
       <p class="product-description">${e(product.description)}</p>
       <div class="product-bottom"><div>
         ${product.compareAt && product.compareAt > product.price ? `<span class="old-price">${formatMoney(product.compareAt)}</span>` : ""}
+        ${discountPercent ? `<span class="discount-label">−${discountPercent}%</span>` : ""}
         <strong class="price">${formatMoney(product.price)}</strong>
       </div>
       <button class="add-button" data-action="add" data-id="${e(product.id)}" ${outOfStock ? "disabled" : ""} aria-label="Adicionar ao carrinho">
         ${outOfStock ? "Esgotado" : '<span aria-hidden="true">+</span> Adicionar'}
       </button></div>
-      <p class="stock-label">${outOfStock ? "Avise-me quando voltar" : `${product.stock} ${product.stock === 1 ? "unidade" : "unidades"} disponíveis`}</p>
+      <p class="stock-label">${outOfStock ? "Produto indisponível no momento." : `${product.stock} ${product.stock === 1 ? "unidade" : "unidades"} disponíveis`}</p>
     </div>
   </article>`;
 }
@@ -202,7 +207,7 @@ function render() {
         <span class="brand-mark" aria-hidden="true">✳</span><span class="brand-name">casa <b>de natal</b><small>SEU NATAL COMEÇA AQUI</small></span>
       </a>
       <nav class="main-nav" aria-label="Navegação principal">
-        <a href="#colecao">Coleção</a><a href="#categorias">Categorias</a><a href="#ofertas">Ofertas</a><a href="#sobre">Nossa história</a>
+        <a href="#colecao">Coleção</a><a href="#categorias">Categorias</a><a href="#como-comprar">Como comprar</a><a href="#ofertas">Ofertas</a><a href="#sobre">Nossa história</a>
       </nav>
       <div class="header-actions">
         <label class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" placeholder="O que você procura?" value="${e(state.search)}" aria-label="Buscar produtos"></label>
@@ -215,6 +220,7 @@ function render() {
         <div class="hero-copy"><span class="eyebrow"><span class="spark">✦</span> A magia mora nos detalhes</span>
           <h1>O encanto do Natal<br/>começa <em>em casa.</em></h1>
           <p>Encontre tudo para criar momentos inesquecíveis, celebrar tradições e vestir sua casa de alegria.</p>
+          <a class="hero-help-link" href="#como-comprar">Como funciona a compra? <span aria-hidden="true">→</span></a>
           <a class="button button-light" href="#colecao">Descobrir coleção <span aria-hidden="true">→</span></a>
           <div class="hero-footnote"><span>✴</span> Feito para celebrar junto</div>
         </div>
@@ -228,6 +234,15 @@ function render() {
         <div><span class="trust-icon">♧</span><span><b>Entrega para todo o Brasil</b><small>Seu Natal chega até você</small></span></div>
         <div><span class="trust-icon">♡</span><span><b>Escolhas cheias de carinho</b><small>Detalhes para guardar na memória</small></span></div>
         <div><span class="trust-icon">✧</span><span><b>Compra protegida</b><small>Pagamento seguro via Mercado Pago</small></span></div>
+      <section class="how-to-section section-wrap" id="como-comprar">
+        <div class="section-heading"><div><span class="eyebrow dark">SIMPLES DO INÍCIO AO FIM</span><h2>Como comprar <em>na Casa de Natal</em></h2></div></div>
+        <ol class="how-to-grid">
+          <li><span>1</span><div><h3>Escolha seus favoritos</h3><p>Explore as categorias, abra os detalhes e confira fotos, descrição e preço de cada peça.</p></div></li>
+          <li><span>2</span><div><h3>Revise sua sacola</h3><p>Adicione produtos, ajuste as quantidades e confira o subtotal e o frete grátis antes de continuar.</p></div></li>
+          <li><span>3</span><div><h3>Informe a entrega e pague</h3><p>Preencha seus dados e pague com Pix pelo Mercado Pago. O pedido só aparece como pago depois da confirmação do provedor.</p></div></li>
+        </ol>
+        <p class="payment-method-disclosure">No momento, o checkout aceita Pix via Mercado Pago; cartão e outros meios não estão disponíveis.</p>
+      </section>
       </section>
       <section class="category-section section-wrap" id="categorias">
         <div class="section-heading"><div><span class="eyebrow dark">ENCONTRE SEU ENCANTO</span><h2>Um Natal para <em>cada cantinho</em></h2></div>
@@ -247,10 +262,10 @@ function render() {
     </main>
     <footer class="site-footer"><div class="footer-main">
       <div class="footer-brand"><a class="brand brand-footer" href="#" data-action="home"><span class="brand-mark">✳</span><span class="brand-name">casa <b>de natal</b><small>SEU NATAL COMEÇA AQUI</small></span></a><p>Seu Natal começa aqui!<br/>Detalhes cheios de afeto para celebrar.</p></div>
-      <div><h3>Explore</h3><a href="#colecao">Nossa coleção</a><a href="#categorias">Categorias</a><a href="#ofertas">Ofertas especiais</a></div>
+      <div><h3>Explore</h3><a href="#colecao">Nossa coleção</a><a href="#categorias">Categorias</a><a href="#como-comprar">Como comprar</a><a href="#ofertas">Ofertas especiais</a></div>
       <div><h3>Atendimento</h3><a href="https://instagram.com/lojacasadenatal" target="_blank" rel="noreferrer">Fale com a gente no Instagram</a><a href="https://instagram.com/lojacasadenatal" target="_blank" rel="noreferrer">@lojacasadenatal</a></div>
       <div class="footer-news"><h3>Uma dose de encanto</h3><p>Novidades e inspiração para um Natal inesquecível.</p><a class="footer-instagram" href="https://instagram.com/lojacasadenatal" target="_blank" rel="noreferrer">Acompanhe nosso Instagram <span>↗</span></a></div>
-    </div><details class="privacy-disclosure" id="privacidade"><summary>Aviso de Privacidade e LGPD</summary><p>Nome, e-mail, telefone, endereço/CEP e itens são utilizados para processar pedidos. Para novos pedidos, o CPF/CNPJ informado é enviado ao Mercado Pago para processar o Pix; dados bancários não são armazenados pela loja. Pedidos antigos podem continuar vinculados ao PagBank ou ao Mercado Pago. O CEP também é consultado no serviço público ViaCEP. Os dados dos pedidos são mantidos no banco da loja. Antes de publicar, a Casa de Natal deve identificar o controlador, informar um canal para solicitações dos titulares e definir prazos de retenção e eliminação, além de revisar este aviso para os fornecedores efetivamente contratados. Solicitações de confirmação, acesso, correção ou eliminação podem ser feitas pelo canal oficial que a loja vier a publicar.</p></details><div class="footer-bottom"><span>© ${new Date().getFullYear()} Casa de Natal. Todos os direitos reservados.</span><span>Uma loja feita para celebrar ✦</span><button data-action="admin" class="footer-admin">Acesso administrativo</button></div></footer>
+    </div><details class="privacy-disclosure" id="privacidade"><summary>Aviso de Privacidade e LGPD</summary><p>Nome, e-mail, telefone, endereço/CEP e itens são utilizados para processar pedidos. Para novos pedidos, o CPF/CNPJ informado é enviado ao Mercado Pago para processar o Pix; dados bancários não são armazenados pela loja. Pedidos antigos podem continuar vinculados ao PagBank ou ao Mercado Pago. O CEP também é consultado no serviço público ViaCEP. Os dados dos pedidos são mantidos no banco da loja. Para dúvidas sobre pedidos e privacidade, <a href="https://instagram.com/lojacasadenatal" target="_blank" rel="noreferrer">fale com a Casa de Natal pelo Instagram</a>. A loja ainda precisa identificar o controlador dos dados e informar os prazos de retenção e eliminação, além de revisar este aviso para os fornecedores efetivamente contratados.</p></details><div class="footer-bottom"><span>© ${new Date().getFullYear()} Casa de Natal. Todos os direitos reservados.</span><span>Uma loja feita para celebrar ✦</span><button data-action="admin" class="footer-admin">Acesso administrativo</button></div></footer>
     <div id="overlay-root"></div>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>`;
   attachImageFallbacks();
@@ -287,6 +302,9 @@ function closePanel() {
 function openProductGallery(productId: string, selectedIndex = 0) {
   const product = findProduct(productId);
   if (!product) return;
+  const discountPercent = product.compareAt && product.compareAt > product.price
+    ? Math.round((product.compareAt - product.price) / product.compareAt * 100)
+    : 0;
   const images = product.images.length ? product.images : [product.image];
   showPanel(`<div class="product-gallery">
     <div class="modal-heading"><div><span class="eyebrow dark">GALERIA DO PRODUTO</span><h2>${e(product.name)}</h2></div><button class="close-button" data-action="close" aria-label="Fechar">×</button></div>
@@ -296,7 +314,7 @@ function openProductGallery(productId: string, selectedIndex = 0) {
     </div>
     ${images.length > 1 ? `<div class="gallery-thumbnails">${images.map((image, index) => `<button class="gallery-thumbnail ${index === selectedIndex ? "selected" : ""}" data-action="gallery-image" data-id="${e(product.id)}" data-index="${index}" aria-label="Ver foto ${index + 1}"><img src="${e(safeImage(image))}" alt=""/></button>`).join("")}</div>` : ""}
     <p class="gallery-description">${e(product.description)}</p>
-    <div class="gallery-purchase"><strong class="price">${formatMoney(product.price)}</strong><button class="button button-primary" data-action="add" data-id="${e(product.id)}" ${product.stock < 1 ? "disabled" : ""}>${product.stock < 1 ? "Esgotado" : "Adicionar ao carrinho"}</button></div>
+    <div class="gallery-purchase"><div class="gallery-price">${product.compareAt && product.compareAt > product.price ? `<span class="old-price">${formatMoney(product.compareAt)}</span>` : ""}<strong class="price">${formatMoney(product.price)}</strong>${discountPercent ? `<span class="discount-label">−${discountPercent}%</span>` : ""}</div><button class="button button-primary" data-action="add" data-id="${e(product.id)}" ${product.stock < 1 ? "disabled" : ""}>${product.stock < 1 ? "Esgotado" : "Adicionar ao carrinho"}</button></div>
   </div>`);
 }
 
@@ -320,7 +338,7 @@ function openCart() {
   const subtotal = cartSubtotal();
   showPanel(`<div class="drawer-header"><div><span class="eyebrow dark">SUA SELEÇÃO</span><h2>Sacola <span>(${cartCount()})</span></h2></div><button class="close-button" data-action="close" aria-label="Fechar">×</button></div>
     ${lines.length ? `<div class="free-shipping-note">✦ Frete grátis em todos os pedidos durante a Promoção de Natal.</div>` : ""}
-    ${lines.length ? `<div class="cart-lines">${lines.map(({ product, line }) => `<div class="cart-line"><img src="${e(safeImage(product!.image))}" alt="" /><div class="cart-line-info"><b>${e(product!.name)}</b><span>${formatMoney(product!.price)}</span><div class="quantity-control"><button data-action="quantity" data-id="${e(product!.id)}" data-delta="-1" aria-label="Diminuir">−</button><span>${line.quantity}</span><button data-action="quantity" data-id="${e(product!.id)}" data-delta="1" aria-label="Aumentar">+</button></div></div><button class="remove-button" data-action="remove" data-id="${e(product!.id)}" aria-label="Remover">×</button></div>`).join("")}</div>
+    ${lines.length ? `<div class="cart-lines">${lines.map(({ product, line }) => `<div class="cart-line"><img src="${e(safeImage(product!.image))}" alt="" /><div class="cart-line-info"><b>${e(product!.name)}</b><span>${formatMoney(product!.price)} cada</span><strong class="cart-line-subtotal">${formatMoney(product!.price * line.quantity)} no item</strong><div class="quantity-control"><button data-action="quantity" data-id="${e(product!.id)}" data-delta="-1" aria-label="Diminuir ${e(product!.name)}" ${line.quantity <= 1 ? "disabled" : ""}>−</button><span>${line.quantity}</span><button data-action="quantity" data-id="${e(product!.id)}" data-delta="1" aria-label="Aumentar ${e(product!.name)}" ${line.quantity >= product!.stock ? "disabled" : ""}>+</button></div></div><button class="remove-button" data-action="remove" data-id="${e(product!.id)}" aria-label="Remover ${e(product!.name)}">×</button></div>`).join("")}</div>
     <div class="cart-summary"><div><span>Subtotal</span><b>${formatMoney(subtotal)}</b></div><div><span>Frete (Promoção de Natal)</span><b>Grátis</b></div><p>Frete grátis para todo o Brasil.</p><button class="button button-primary full-button" data-action="checkout">Continuar para entrega <span>→</span></button><div class="secure-note">${state.paymentConfigured ? "✧ Pagamento seguro pelo Mercado Pago" : `✧ ${e(state.paymentConfigurationMessage || "Configure o acesso ao Mercado Pago.")}`}</div></div>` :  `<div class="cart-empty"><span>♧</span><h3>Sua sacola está esperando magia</h3><p>Escolha seus favoritos para começar a preparar o Natal.</p><button class="button button-primary" data-action="close">Explorar a loja</button></div>`}`, "drawer");
 }
 
@@ -337,20 +355,20 @@ function openCheckout() {
   showPanel(`<div class="modal-heading"><div><span class="eyebrow dark">QUASE LÁ</span><h2>Finalizar pedido</h2></div><button class="close-button" data-action="close" aria-label="Fechar">×</button></div>
     <div class="checkout-disclaimer">${state.paymentConfigured ? "Pague com <b>Pix dentro da Casa de Natal</b>. O QR Code será gerado pelo Mercado Pago para este pedido." : `O checkout está indisponível: ${e(state.paymentConfigurationMessage || "configure o acesso ao Mercado Pago.")} Nenhum pedido ou pagamento será criado.`} Aproveite o frete grátis de Natal!</div>
     <form id="checkout-form" class="checkout-form">
-      <h3>Seus dados</h3><div class="form-grid"><label>Nome completo<input name="name" autocomplete="name" required maxlength="120"/></label><label>E-mail<input name="email" type="email" autocomplete="email" required maxlength="160"/></label><label>CPF ou CNPJ<input name="taxId" inputmode="numeric" autocomplete="off" required minlength="11" maxlength="14" pattern="\\d{11}|\\d{14}" placeholder="Somente números"/></label><label>Celular<input name="phone" type="tel" autocomplete="tel" maxlength="30" placeholder="(11) 99999-9999"/></label><label>CEP<input name="cep" inputmode="numeric" autocomplete="postal-code" maxlength="9" placeholder="00000-000" required/><small id="cep-status" class="field-hint">Digite seu CEP para preencher o endereço automaticamente.</small></label>
-      <label class="span-two">Endereço<input name="street" autocomplete="street-address" required maxlength="120"/></label><label>Número<input name="number" required maxlength="20"/></label><label>Complemento<input name="complement" maxlength="80"/></label><label>Bairro<input name="district" required maxlength="100"/></label><label>Cidade<input name="city" autocomplete="address-level2" required maxlength="100"/></label><label>Estado (UF)<input name="state" autocomplete="address-level1" required minlength="2" maxlength="2"/></label></div>
+      <h3>Seus dados</h3><p class="required-fields-note">Campos marcados com * são obrigatórios. Celular e complemento são opcionais.</p><div class="form-grid"><label>Nome completo *<input name="name" autocomplete="name" required maxlength="120"/></label><label>E-mail *<input name="email" type="email" autocomplete="email" required maxlength="160"/></label><label>CPF ou CNPJ *<input name="taxId" inputmode="numeric" autocomplete="off" required minlength="11" maxlength="14" pattern="\\d{11}|\\d{14}" placeholder="Somente números"/></label><label>Celular (opcional)<input name="phone" type="tel" autocomplete="tel" maxlength="30" placeholder="(11) 99999-9999"/></label><label>CEP *<input name="cep" inputmode="numeric" autocomplete="postal-code" maxlength="9" placeholder="00000-000" required/><small id="cep-status" class="field-hint">Digite seu CEP para preencher o endereço automaticamente.</small></label>
+      <label class="span-two">Endereço *<input name="street" autocomplete="street-address" required maxlength="120"/></label><label>Número *<input name="number" required maxlength="20"/></label><label>Complemento (opcional)<input name="complement" maxlength="80"/></label><label>Bairro *<input name="district" required maxlength="100"/></label><label>Cidade *<input name="city" autocomplete="address-level2" required maxlength="100"/></label><label>Estado (UF) *<input name="state" autocomplete="address-level1" required minlength="2" maxlength="2"/></label></div>
       <div id="shipping-options" class="shipping-options">${shippingOptionsMarkup()}</div>
       <h3>Pagamento seguro</h3><div class="payment-provider-note"><span>✦</span><p><b>Pix via Mercado Pago</b><small>QR Code dinâmico e código copia e cola exclusivos para este pedido. O pagamento é confirmado automaticamente pelo Mercado Pago.</small></p></div>
       <div class="coupon-box"><label for="coupon-code">Cupom de desconto</label><div><input id="coupon-code" value="${e(state.couponCode)}" placeholder="Digite seu cupom" autocomplete="off"/><button type="button" class="outline-button" data-action="apply-coupon">Aplicar</button></div><p id="coupon-message" class="field-hint">Use <b>NATAL2026</b> e ganhe 20% de desconto.</p></div>
       <div class="checkout-total"><span>Produtos</span><b>${formatMoney(subtotal)}</b><span id="discount-label">${state.couponCode ? `Cupom ${e(state.couponCode)}` : "Desconto"}</span><b id="checkout-discount">-${formatMoney(0)}</b><span>Frete (Promoção de Natal)</span><b id="checkout-shipping">Grátis</b><strong>Total estimado</strong><strong id="checkout-total">${formatMoney(subtotal)}</strong></div>
       <details class="checkout-privacy"><summary>Como usamos seus dados</summary><p>Usamos nome, contato, endereço e itens do pedido para atendimento e entrega. O CPF/CNPJ é enviado ao Mercado Pago para processar o pagamento Pix e não é armazenado pela loja. O CEP informado é consultado no serviço público ViaCEP. Dados de pagamento são processados pelo Mercado Pago, sem armazenamento pela loja. Antes da operação comercial, a loja precisa definir seu canal de privacidade, prazos de retenção e política completa.</p></details>
-      <label class="privacy-ack"><input type="checkbox" name="privacyAcknowledged" value="true" required/><span>Li o aviso de privacidade e estou ciente do uso dos meus dados para processar este pedido.</span></label>
+      <label class="privacy-ack"><input type="checkbox" name="privacyAcknowledged" value="true" required/><span>* Li o aviso de privacidade e estou ciente do uso dos meus dados para processar este pedido.</span></label>
       <button class="button button-primary full-button" type="submit" ${state.paymentConfigured ? "" : "disabled"}>${state.paymentConfigured ? "Continuar para pagar" : "Configuração de teste pendente"} <span>→</span></button>
     </form>`);
 }
 
 function shippingOptionsMarkup() {
-  return `<p class="shipping-hint">Entrega padrão grátis; prazo estimado de 3 a 7 dias, independentemente da região.</p>${state.shippingOptions.map((option, index) => `<label class="shipping-option"><input type="radio" name="shipping" value="${index}" ${index === state.selectedShipping ? "checked" : ""}/><span><b>${e(option.name)}</b><small>${e(option.days)}</small></span><strong>Grátis</strong></label>`).join("")}`;
+  return `<p class="shipping-hint">Frete grátis nesta promoção. O prazo depende do destino; <a href="https://instagram.com/lojacasadenatal" target="_blank" rel="noreferrer">consulte o atendimento</a> para confirmar a previsão.</p>${state.shippingOptions.map((option, index) => `<label class="shipping-option"><input type="radio" name="shipping" value="${index}" ${index === state.selectedShipping ? "checked" : ""}/><span><b>${e(option.name)}</b><small>${e(option.days)}</small></span><strong>Grátis</strong></label>`).join("")}`;
 }
 
 async function fillAddressFromCep(cep: string) {
