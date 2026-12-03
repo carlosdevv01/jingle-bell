@@ -12,6 +12,15 @@ export async function getVercelApplication() {
   return application;
 }
 
+export async function handleVercelRequest(request, response) {
+  try {
+    const app = await getVercelApplication();
+    await app.handleRequest(request, response);
+  } catch (error) {
+    sendInitializationError(response, error);
+  }
+}
+
 export function sendInitializationError(response, error) {
   console.error("Vercel function initialization failed:", error instanceof Error ? error.name : "UnknownError");
   if (response.headersSent) return;
