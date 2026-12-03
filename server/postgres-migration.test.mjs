@@ -219,7 +219,8 @@ test("PostgreSQL migrations are versioned, ordered, and roll back a failed versi
     "002_payment_provider_and_import_tracking",
     "003_runtime_postgres_webhooks",
     "004_pagbank_reconciliation",
-    "005_serverless_admin_auth"
+    "005_serverless_admin_auth",
+    "006_payment_recovery_and_rate_limits"
   ]);
   const statements = [];
   const client = {
@@ -237,10 +238,11 @@ test("PostgreSQL migrations are versioned, ordered, and roll back a failed versi
     "002_payment_provider_and_import_tracking",
     "003_runtime_postgres_webhooks",
     "004_pagbank_reconciliation",
-    "005_serverless_admin_auth"
+    "005_serverless_admin_auth",
+    "006_payment_recovery_and_rate_limits"
   ]);
-  assert.equal(statements.filter((statement) => statement === "BEGIN").length, 5);
-  assert.equal(statements.filter((statement) => statement === "COMMIT").length, 5);
+  assert.equal(statements.filter((statement) => statement === "BEGIN").length, 6);
+  assert.equal(statements.filter((statement) => statement === "COMMIT").length, 6);
   assert.equal(statements.at(-1), "SELECT pg_advisory_unlock($1::bigint)");
 
   const failureStatements = [];

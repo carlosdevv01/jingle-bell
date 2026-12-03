@@ -7,6 +7,7 @@ dist/
 .env
 .env.*
 !/.env.example
+.admin-bootstrap-once.mjs
 
 # SQLite, SQLite3, and DB files, including sidecars and journals
 *.sqlite
@@ -61,3 +62,8 @@ pnpm-debug.log*
 # Operating system metadata
 .DS_Store
 Thumbs.db
+.vercel
+.env*
+.vercel
+.env*
+!.env.example

@@ -1,0 +1,175 @@
+# Relatório de preparação do Deploy Production — Casa de Natal
+
+**Data da auditoria:** 2026-12-03 | **Branch:** `vercel-preparation` | **Projeto Vercel:** `natal` | **Domínio desejado:** `casadenatal.site`
+
+## Resumo executivo
+
+**Resultado: BLOQUEADO para deploy Production.** O build, tipos e testes locais passaram; o schema do banco esperado foi confirmado em transação PostgreSQL somente-leitura e rollback. A rota pública da aplicação responde 404 nos dois domínios testados. Configuração Vercel remota e plano não foram acessados, portanto a presença de `CRON_SECRET` e das demais variáveis de Production permanece não verificada. Não houve deploy, push, commit, alteração de DNS, migration ou transação de pagamento.
+
+Os bloqueios principais são: aplicação/domínio respondendo 404; plano Vercel e variáveis remotas não verificados; e ausência de reconciliação independente de pedidos pendentes sem webhook. A agenda de cinco minutos exige Pro ou Enterprise; não foi possível confirmar o plano contratado.
+
+## 1. O que foi verificado
+
+- **CONCLUÍDO** — Branch atual `vercel-preparation`; `HEAD` local e `origin/vercel-preparation` estavam no mesmo commit (`c6a8f7e`). A branch existe no GitHub.
+- **CONCLUÍDO** — Alterações locais preexistentes foram preservadas; não houve `reset`, `clean`, descarte, commit ou push.
+- **CONCLUÍDO** — `package.json`, `vercel.json`, handlers serverless, migrations, fluxo Mercado Pago, fila de webhooks, integração PostgreSQL e testes relacionados.
+- **CONCLUÍDO** — Consulta somente-leitura de identidade do banco, migrations de runtime e colunas obrigatórias em transação `READ ONLY`, encerrada com `ROLLBACK`; nenhuma contagem de registros ou credencial foi consultada.
+- **CONCLUÍDO** — DNS, resposta HTTP e tentativa de conexão HTTPS para o domínio raiz e `www`.
+- **BLOQUEADO** — Vercel CLI não está instalado. O painel compartilhado está na tela de login; nenhuma autenticação foi tentada. Configurações remotas, Git integration, ambientes e domínio não puderam ser consultados.
+- **PENDENTE** — Identidade da branch Neon como branch Production não foi confirmada pela API Neon; o nome da branch não é exposto pelas consultas SQL executadas.
+
+## 2. O que foi corrigido
+
+- **CORRIGIDO** — `.env.example` continha valores sensíveis em vez de placeholders; o template foi substituído por nomes de variáveis e valores vazios. O script `.admin-bootstrap-once.mjs` foi adicionado ao `.gitignore` e não foi executado.
+- **BLOQUEADOR** — Os valores que foram removidos do template de trabalho devem ser considerados expostos: revogar/rotacionar no provedor as credenciais pertinentes antes de Production. Nenhuma rotação ou alteração externa foi feita.
+- **CORRIGIDO** — `/api/store` chamava `getMercadoPagoConfigIssue` sem importá-lo; o import foi incluído e um teste regressivo cobre a rota.
+- **CORRIGIDO** — Política CSP adicionada às respostas da aplicação e aos headers Vercel, permitindo apenas as origens necessárias à UI e ao ViaCEP.
+- **VALIDADO** — Configuração local especifica Node `22.x`, build `npm run build`, saída `dist`, funções de 60 s e Cron Mercado Pago.
+- **CONCLUÍDO** — Este relatório foi criado para registrar os resultados e bloqueios.
+- **PENDENTE** — A configuração Node.js do projeto Vercel deve ser alinhada para `22.x` no painel. O cache local ignorado `.vercel/project.json` indica `26.x`, enquanto `package.json` define `engines.node` como `22.x`. A documentação da Vercel informa que `engines.node` substitui a versão selecionada nas configurações do projeto; portanto, o runtime de deploy esperado pelo código é 22.x, mas a configuração remota ainda não foi conferida/alinhada.
+- **BLOQUEADO** — Não foi possível fazer correções nas configurações remotas sem sessão Vercel autenticada.
+
+## 3. Arquivos modificados
+
+- **CONCLUÍDO** — Criado nesta auditoria: `RELATORIO-DEPLOY-PRODUCTION.md`.
+- **CONCLUÍDO** — Os seguintes arquivos já estavam modificados, removidos ou não rastreados antes do início da auditoria; foram preservados e não foram editados por esta auditoria:
+
+  - Modificados: `.env.example`, `.gitignore`, `README.md`, `RELATORIO.md`, `docs/preview-validation.md`, `package.json`, `server/mercadopago.mjs`, `server/mercadopago.test.mjs`, `server/payment-state.mjs`, `server/postgres-integration.test.mjs`, `server/postgres-pool.mjs`, `server/postgres-store.mjs`, `server/postgres-store.test.mjs`, `server/server.mjs`, `server/serverless.test.mjs`, `src/main.ts`, `vercel.json`.
+  - Removidos localmente: `api/cron/pagbank.mjs`, `server/pagbank-reconciliation.mjs`, `server/pagbank-reconciliation.test.mjs`, `server/pagbank-request-crypto.mjs`, `server/pagbank-state.mjs`, `server/pagbank.mjs`, `server/pagbank.test.mjs`.
+  - Não rastreados preexistentes: `.admin-bootstrap-once.mjs`, `server/payment-state.test.mjs`, `server/postgres-pool.test.mjs`.
+
+- **PENDENTE** — Essas alterações preexistentes continuam sem commit e sem push. As migrations históricas PagBank continuam presentes no diretório de migrations.
+
+## 4. Resultado dos testes e validações
+
+- **CONCLUÍDO** — `npm ci`: concluído; 55 pacotes instalados.
+- **CONCLUÍDO** — `npm test`: **58 testes passaram, 0 falharam**.
+- **CONCLUÍDO** — `npm run build`: TypeScript (`tsc --noEmit`) e build Vite concluídos.
+- **CONCLUÍDO** — `npm run typecheck`: aprovado.
+- **CONCLUÍDO** — `node --check`: 26 arquivos `.mjs` verificados, sem erros de sintaxe.
+- **CONCLUÍDO** — `git diff --check`: sem erros de whitespace.
+- **CONCLUÍDO** — `npm audit`: nenhuma vulnerabilidade reportada (0 low/moderate/high/critical).
+- **CONCLUÍDO** — A configuração de testes serverless/cron é coberta pela suíte unitária.
+- **BLOQUEADO** — `npx vercel build --yes` não foi executado porque a Vercel CLI não está instalada e não há sessão Vercel autenticada.
+- **PENDENTE** — `npm run test:postgres` foi executado; a guarda passou e o teste de integração foi ignorado (1 skipped) porque não há `TEST_DATABASE_URL` nem confirmação de banco descartável. Nenhuma conexão de teste foi aberta.
+- **BLOQUEADO** — Nenhum endpoint de Production foi chamado; não há deploy autorizado.
+
+## 5. Estado da Vercel e integração GitHub
+
+- **CONCLUÍDO** — O vínculo local/cache identifica o projeto `natal`; `vercel.json` especifica framework Vite, `installCommand: npm ci`, `buildCommand: npm run build`, `outputDirectory: dist`, funções `api/**/*.mjs` com `maxDuration: 60` e cron `/api/cron/mercadopago` em `*/5 * * * *`.
+- **CONCLUÍDO** — O repositório está na branch oficial informada, `vercel-preparation`; o commit remoto observado corresponde ao `HEAD` local.
+- **PENDENTE** — Não foi possível confirmar se o projeto remoto está conectado ao repositório `carlosdevv01/jingle-bell`, nem se Production Branch remota é `vercel-preparation`.
+- **PENDENTE** — Configuração remota Node.js não consultada. O cache local mostra `26.x`; `package.json` fixa `22.x`, que deve prevalecer para o runtime de deploy conforme a documentação Vercel. Alinhar a opção do projeto para `22.x` no painel.
+- **BLOQUEADO** — A cron expression a cada cinco minutos exige Vercel **Pro ou Enterprise**; Hobby permite no máximo uma execução diária. O plano do projeto não foi verificável; confirmar antes de publicar. Referência: [Cron Jobs — Usage & Pricing](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing).
+- **PENDENTE** — A branch GitHub `vercel-preparation` está sem proteção de branch (`protected: false`) e não foram encontrados GitHub Actions recentes para ela. Isso não prova o estado da integração Vercel, que permanece não verificado.
+- **BLOQUEADO** — O estado remoto de configurações, deploys, variáveis e domínios precisa ser conferido no painel/CLI autenticado antes de prosseguir.
+
+## 6. Domínio e HTTPS
+
+- **CONCLUÍDO** — Consulta DNS observou:
+  - `casadenatal.site`: registros A `64.29.17.1` e `216.198.79.65`.
+  - `www.casadenatal.site`: registros A `64.29.17.1` e `64.29.17.65`.
+- **BLOQUEADO** — Requisições HTTPS `HEAD` retornaram `404` tanto para `casadenatal.site` quanto para `www.casadenatal.site`. HTTPS respondeu, mas a aplicação esperada não está servida; associação ao projeto e redirecionamento canônico seguem sem confirmação.
+- **PENDENTE** — Associação dos domínios ao projeto `natal` não pôde ser confirmada. O alvo DNS correto deve ser obtido na configuração de Domains do próprio projeto; o CNAME de subdomínio pode ser específico do projeto. Não usar valores genéricos nem alterar DNS sem apresentar os valores atuais e os valores exatos recomendados pela Vercel e obter confirmação.
+- **PENDENTE** — Não configurar `PUBLIC_BASE_URL=https://casadenatal.site` até a associação, HTTPS válido e redirecionamento canônico estarem verificados. O `PUBLIC_BASE_URL` local aponta para um túnel HTTPS temporário, não para o domínio Production.
+- **CONCLUÍDO** — Nenhum registro DNS, nameserver ou domínio foi alterado.
+
+## 7. Variáveis de ambiente
+
+- **CORRIGIDO** — Valores sensíveis encontrados no template local foram removidos; os relatórios não os armazenam. Eles devem ser rotacionados antes de Production.
+- **CONCLUÍDO** — No `.env` local existem `DATABASE_URL` e `PUBLIC_BASE_URL`; os nomes `CRON_SECRET`, `MERCADOPAGO_ENVIRONMENT`, `MERCADOPAGO_ACCESS_TOKEN` e `MERCADOPAGO_WEBHOOK_SECRET` não estão definidos nesse arquivo. `PUBLIC_BASE_URL` local é um túnel, não o domínio desejado.
+- **BLOQUEADO** — Variáveis de Production, Preview e Development na Vercel não puderam ser listadas; não é possível afirmar que estejam ausentes ou corretas remotamente.
+- **PENDENTE** — Confirmar/configurar em **Vercel → Project `natal` → Settings → Environment Variables**, sem reutilizar credenciais Production em Preview:
+  - **Production:** `DATABASE_URL` da branch de banco Production confirmada; `MERCADOPAGO_ENVIRONMENT=production`; `MERCADOPAGO_ACCESS_TOKEN` real `APP_USR-…`; `MERCADOPAGO_WEBHOOK_SECRET` de Production; `PUBLIC_BASE_URL` com o domínio canônico somente após HTTPS válido; `CRON_SECRET` forte e exclusivo.
+  - **Preview:** `DATABASE_URL` isolada, não Production; `MERCADOPAGO_ENVIRONMENT=test`; `MERCADOPAGO_ACCESS_TOKEN` de teste `TEST-…`; segredo webhook de teste; `PUBLIC_BASE_URL` HTTPS do Preview; `CRON_SECRET` exclusivo para Preview.
+  - **Development:** banco isolado; `MERCADOPAGO_ENVIRONMENT=test`; token e segredo de teste; `PUBLIC_BASE_URL` HTTPS se o fluxo de webhook for exercitado; `CRON_SECRET` de Development.
+- **AGUARDANDO AUTORIZAÇÃO** — O domínio e os valores de DNS ainda não estão prontos para configurar em `PUBLIC_BASE_URL` de Production.
+
+## 8. Banco Neon
+
+- **CONCLUÍDO** — Conexão PostgreSQL bem-sucedida e `transaction_read_only = on`; consultas encerradas com rollback.
+- **VALIDADO** — A conexão foi executada como transação explicitamente somente-leitura; `current_database()` corresponde ao banco esperado `neondb` e `transaction_read_only` estava ativo. A transação foi encerrada com `ROLLBACK`.
+- **VALIDADO** — `schema_migrations` contém as cinco versões requeridas (`001`–`005`) e não faltam colunas esperadas pelo runtime nas tabelas inspecionadas.
+- **PENDENTE** — A branch/endpoint não foi confirmada pela API Neon; a consulta de schema não leu registros de administradores nem alterou dados.
+- **PENDENTE** — A conta administrativa existente, informada pelo responsável, não foi acessada nem modificada. Não executar `.admin-bootstrap-once.mjs`.
+
+## 9. Mercado Pago e PagBank
+
+- **CONCLUÍDO** — Inspecionados criação de PIX, validação do valor/moeda/referência, QR Code e expiração, chave de idempotência baseada no pedido e validação HMAC do webhook com comparação em tempo constante.
+- **CONCLUÍDO** — Webhooks válidos são enfileirados com proteção contra duplicidade, leases e retentativas; consulta do pagamento à API do Mercado Pago ocorre antes de aplicar estados recebidos por webhook/retorno/fila.
+- **CONCLUÍDO** — O fluxo reserva estoque no checkout, libera em estados terminais elegíveis e protege contra liberação repetida; testes cobrem esses estados.
+- **PENDENTE** — O cron atual processa até três itens da fila de webhooks por execução e faz limpeza de dados administrativos; ele **não varre independentemente pedidos pendentes** para detectar notificações que nunca chegaram. O comportamento e limite de uma reconciliação periódica de pedidos precisam ser definidos antes de considerar essa cobertura completa.
+- **CONCLUÍDO** — O código operacional atual usa Mercado Pago; referências PagBank permanecem para compatibilidade/histórico e as migrations e tabelas históricas foram preservadas. Há um pedido PagBank no banco, intocado.
+- **CONCLUÍDO** — Nenhuma cobrança real ou transação de pagamento foi criada.
+
+## 10. Pendências e comandos para concluir
+
+Antes do deploy, concluir nesta ordem:
+
+1. **BLOQUEADO** — Autenticar a Vercel manualmente; conferir projeto/repositório/branch, alinhar Node `22.x`, inspecionar variáveis sem revelar valores e confirmar plano Pro/Enterprise para o cron de cinco minutos.
+2. **PENDENTE** — No painel Domains, conferir a associação de `casadenatal.site` e `www.casadenatal.site`, certificado e redirecionamento. Apresentar os valores DNS atuais e os valores específicos recomendados pela Vercel e obter confirmação antes de qualquer alteração.
+3. **PENDENTE** — Confirmar a branch Neon Production e configurar bancos/credenciais isolados por ambiente.
+4. **PENDENTE** — Validar manualmente o acesso à conta administrativa já existente em ambiente autorizado; não executar o bootstrap.
+5. **PENDENTE** — Decidir se a reconciliação de pedidos sem webhook é requisito para este lançamento.
+6. **CONCLUÍDO** — Após as pendências e antes de solicitar autorização de deploy, os comandos locais de validação são:
+
+   ```powershell
+   npm ci
+   npm test
+   npm run build
+   git diff --check
+   ```
+
+7. **AGUARDANDO AUTORIZAÇÃO** — Depois de autenticar e vincular o CLI ao projeto, a validação Vercel e a publicação Production devem ser executadas somente com autorização explícita:
+
+   ```powershell
+   npx vercel@latest env ls production
+   npx vercel@latest env ls preview
+   npx vercel@latest env ls development
+   npx vercel@latest build --prod --yes
+   npx vercel@latest deploy --prebuilt --prod --yes
+   ```
+
+   Os dois últimos comandos **não foram executados**. Não executar o deploy até resolver os bloqueios, revisar os resultados e receber autorização.
+
+8. **VALIDADO** — O schema observado já contém as migrations requeridas. Não executar `npm run db:migrate` em Production nem executar `.admin-bootstrap-once.mjs`; a conta administrativa existente deve ser preservada.
+
+## 11. Riscos residuais de segurança e operação
+
+- **PENDENTE** — A API pública `POST /api/orders` não possui rate limit persistente por IP; definir política e implementá-la em recurso suportado pela plataforma ou por alteração de schema previamente revisada e autorizada.
+- **BLOQUEADOR** — Rotacionar, conforme aplicável, as credenciais que estavam no template de trabalho (`MERCADOPAGO_ACCESS_TOKEN`, `MERCADOPAGO_WEBHOOK_SECRET`, `CRON_SECRET`, `DATABASE_URL` e `NEON_API_KEY`). Não reutilizar valores antigos no Vercel Production; este relatório não armazena valores e nenhuma alteração externa foi feita.
+- **PENDENTE** — Jobs de webhook com falhas recuperáveis podem ser tentados indefinidamente; definir limite/dead-letter e alertas sem perder notificações.
+- **PENDENTE** — Registros `completed`/`ignored` da fila não têm política de retenção. Nenhum dado foi excluído; definir retenção antes de implementar limpeza.
+- **PENDENTE** — O cron processa até três jobs por chamada, mas não reconcilia pedidos pendentes sem notificação recebida. Avaliar capacidade e estratégia de reconciliação em Preview.
+
+## Atualização complementar — 2026-12-03
+
+- Implementados localmente recuperação PIX por referência externa, chave/fingerprint persistidos antes da chamada, expiração estável e reconciliação periódica. O job cron exclui pedidos anteriores à migration 006 (`payment_creation_status=not_started`), preservando pedidos históricos e os pedidos de teste previamente identificados.
+- Webhook 404 passa por retentativas (até seis, backoff exponencial); inconsistências ficam `ignored`, esgotamento fica `dead_letter` e emite log de erro. Duplicatas continuam idempotentes. A regra de expiração confirma ausência de cobrança após margem de 15 minutos e libera estoque sob transação/lock.
+- A implementação anterior tornava qualquer HTTP 404 terminal; notificações repetidas podiam reabrir um job ignorado mantendo o contador de tentativas. Isso explica a possibilidade de três tentativas, mas o motivo específico do 404 do provedor não foi investigado em produção e nenhum job/pedido foi reprocessado.
+- Adicionados dígitos verificadores de CPF/CNPJ e limites públicos distribuídos/persistidos: checkout 8/15 min; status, retorno, cupom e frete 30/min por rota. Rate-limit records expiram em 24 h; pedidos e logs não ganharam retenção automática.
+- A migration local `006_payment_recovery_and_rate_limits` foi adicionada e é exigida pelo runtime. **Não foi executada**; requer Preview isolado, revisão e autorização antes de qualquer Production.
+- Testes locais: **77/77 aprovados**; build TypeScript/Vite aprovado; `git diff --check` aprovado. Integração PostgreSQL opt-in não executada porque não há banco descartável confirmado.
+- O arquivo `vercel.json` local mantém instalação `npm ci`, build `npm run build`, saída `dist`, cron `*/5 * * * *` e HSTS `includeSubDomains`. `package.json` declara Node `22.x`; Root Directory, região, vínculo do repositório, branch remota, domínio e certificado dependem do painel. O CLI não está instalado e o vínculo local `.vercel/project.json` não foi encontrado.
+- O responsável informou que a existência das seis variáveis Production já foi confirmada; não foram reconsultadas nem seus valores lidos/alterados.
+- O relatório anterior indicou `casadenatal.site` não anexado ao projeto, como causa provável do 404. A informação não foi revalidada nesta execução.
+- A disponibilidade real de PITR/backup e a janela Neon dependem do plano/configuração da conta e não foram verificadas. O Instant Restore oficial sobrescreve a branch alvo; consulte o roteiro de recuperação em `docs/preview-validation.md`.
+- Pedidos PagBank antigos permanecem consultáveis localmente e não são reconciliados pelo Mercado Pago. Estornos/chargebacks futuros exigem consulta oficial ao PagBank e tratamento administrativo aprovado; PagBank não foi reativado para novos pedidos.
+- Nenhum banco Production foi conectado, nenhuma migration/configuração externa foi alterada e não houve pagamento real, deploy, commit, push ou bootstrap administrativo.
+
+## Atualização da execução solicitada — 2026-12-03
+
+Esta atualização registra as verificações feitas após a solicitação de deploy e substitui os estados anteriores quando houver divergência.
+
+- **Banco — alvo confirmado parcialmente:** `.env` existe e `DATABASE_URL` está configurada. O destino conectado identifica o banco `neondb`, correspondente ao destino esperado; a senha/URL não foi exibida. Não foi possível confirmar uma janela PITR ou backup restaurável no painel/API Neon.
+- **Banco — migration bloqueada:** consultas somente-leitura confirmaram `001_initial_schema` até `005_serverless_admin_auth` aplicadas e `006_payment_recovery_and_rate_limits` ausente. As tabelas `orders`, `mercadopago_webhooks` e o constraint de status esperado existem; os novos campos/índices/tabela da 006 ainda não existem. A checagem agregada não encontrou grupos duplicados de chaves de idempotência Mercado Pago; os estados atuais de webhook são compatíveis com o novo constraint. Nada foi escrito no banco.
+- **Executor:** dry-run listou as migrations 001–006. `server/migrate-postgres.mjs` usa lock advisory de sessão, registra versões em `schema_migrations` e executa cada migration `up` em transação com rollback em erro. A migration 006 não foi executada porque a proteção PITR/backup não pôde ser confirmada.
+- **Dependência de deploy:** o runtime exige a migration 006 antes de servir as APIs PostgreSQL. Publicar antes da migration pode deixar as APIs indisponíveis; por isso não houve push que pudesse disparar deploy automático.
+- **Qualidade local:** `npm test` passou (77/77); `npm run build` passou (TypeScript e Vite); `git diff --check` passou. `npm run test:postgres` passou na guarda e ignorou o teste de integração (1 skipped), pois não existe banco descartável configurado.
+- **Vercel:** o CLI não está instalado, não há vínculo local `.vercel` e o painel acessível está na tela de login. Projeto remoto `natal`, variáveis Production, plano, branch de produção, cron registrado, webhook e configuração de domínios permanecem não verificados. Nenhum deploy foi iniciado.
+- **Domínios:** ambos os hosts públicos responderam HTTP 404; a verificação TLS do cliente passou. A aplicação publicada, as APIs e o webhook não foram validados como funcionais.
+- **Git:** branch `vercel-preparation` e remoto `origin` confirmados; o `HEAD` local corresponde ao remoto no início desta execução. `.env` e arquivos locais de credenciais/bootstrap permanecem fora do staging. As alterações foram preparadas para commit local; não houve push, que permanece bloqueado enquanto a migration e o destino de deploy não estiverem seguros.
+- **Credenciais:** a versão anterior do template de ambiente continha valores sensíveis; o template atual usa placeholders vazios, mas o histórico Git existente pode preservá-los. Rotacione as credenciais pertinentes antes de utilizá-las em Production; nenhum valor foi incluído neste relatório.
+- **Proteções respeitadas:** não houve bootstrap administrativo, pagamento, alteração de pedido/cliente/admin, conciliação, cancelamento, estorno, liberação de estoque, rollback ou alteração de DNS.
+
+**Bloqueio para continuar:** confirmar no Neon Console que há PITR/backup restaurável para o banco Production e disponibilizar sessão autenticada no Vercel para conferir o projeto e suas configurações. Até a confirmação, manter migration 006, push e deploy Production pendentes.

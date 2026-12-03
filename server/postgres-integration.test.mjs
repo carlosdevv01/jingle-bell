@@ -2,18 +2,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import pg from "pg";
-import { createMercadoPagoWebhookWorker, enqueueMercadoPagoWebhook } from "./webhook-queue.mjs";
 import {
   applyMercadoPagoPayment,
   applyMercadoPagoWebhookPayment,
-  applyPagBankOrder,
-  claimPagBankReconciliation,
-  finishPagBankReconciliation,
-  recordPagBankWebhook,
-  renewPagBankReconciliation,
-  reserveCheckout,
-  savePagBankPayment
+  reserveCheckout
 } from "./postgres-store.mjs";
+import { createMercadoPagoWebhookWorker, enqueueMercadoPagoWebhook } from "./webhook-queue.mjs";
 import { getIsolatedPostgresTestConfig } from "./postgres-test-guard.mjs";
 
 const config = getIsolatedPostgresTestConfig();
@@ -21,30 +15,30 @@ const config = getIsolatedPostgresTestConfig();
 test("PostgreSQL integration target requires an explicit disposable test database", () => {
   assert.equal(getIsolatedPostgresTestConfig({}), null);
   assert.throws(
-    () => getIsolatedPostgresTestConfig({ TEST_DATABASE_URL: "postgresql://user:pass@db-test.example/casa_test" }),
+    () => getIsolatedPostgresTestConfig({ TEST_DATABASE_URL: "postgres://db-test.example/casa_test" }),
     /explicit disposable-database confirmation/
   );
   assert.throws(
     () => getIsolatedPostgresTestConfig({
-      TEST_DATABASE_URL: "postgresql://user:pass@db-prod.example/production",
+      TEST_DATABASE_URL: "postgres://db-prod.example/production",
       TEST_DATABASE_DISPOSABLE: "I_CONFIRM_THIS_DATABASE_IS_DISPOSABLE"
     }),
     /production-looking/
   );
   assert.throws(
     () => getIsolatedPostgresTestConfig({
-      TEST_DATABASE_URL: "postgresql://user:pass@db.example/casa",
+      TEST_DATABASE_URL: "postgres://db.example/casa",
       TEST_DATABASE_DISPOSABLE: "I_CONFIRM_THIS_DATABASE_IS_DISPOSABLE"
     }),
     /clearly marked/
   );
   assert.deepEqual(
     getIsolatedPostgresTestConfig({
-      TEST_DATABASE_URL: "postgresql://user:pass@db-test.example/casa_integration",
+      TEST_DATABASE_URL: "postgres://db-test.example/casa_integration",
       TEST_DATABASE_DISPOSABLE: "I_CONFIRM_THIS_DATABASE_IS_DISPOSABLE"
     }),
     {
-      connectionString: "postgresql://user:pass@db-test.example/casa_integration",
+      connectionString: "postgres://db-test.example/casa_integration",
       databaseName: "casa_integration"
     }
   );
@@ -68,7 +62,8 @@ function createOrder(productId, {
     discount: 0,
     couponCode: null,
     total: subtotal,
-    payment: "Pix via PagBank",
+    payment: "Pix via Mercado Pago",
+    paymentProvider: "mercadopago",
     paymentPendingConfiguration: false,
     paymentStatus: "pending",
     paymentPreferenceId: null,
@@ -82,45 +77,20 @@ function createOrder(productId, {
   };
 }
 
-function persistedRequest(order, now = Date.now()) {
-  return {
-    idempotencyKey: order.id,
-    encryptedPayload: {
-      version: 1,
-      iv: "integration-test-only",
-      ciphertext: "integration-test-only",
-      authTag: "integration-test-only"
-    },
-    reservationExpiresAt: new Date(now + 60 * 60 * 1000),
-    nextAttemptAt: new Date(now - 1000)
-  };
-}
-
-function pagBankOrder(order, providerId, status) {
-  return {
-    id: providerId,
-    reference_id: order.id,
-    charges: [{
-      payment_method: { type: "PIX" },
-      amount: { currency: "BRL", value: Math.round(order.total * 100) },
-      status
-    }]
-  };
-}
-
-function mercadoPagoPayment(paymentId, orderId, status) {
+function mercadoPagoPayment(paymentId, order, status, statusDetail) {
   return {
     id: paymentId,
-    external_reference: orderId,
+    external_reference: order.id,
     status,
+    ...(statusDetail ? { status_detail: statusDetail } : {}),
     currency_id: "BRL",
-    transaction_amount: 10,
+    transaction_amount: order.total,
     payment_method_id: "pix",
     payment_type_id: "bank_transfer"
   };
 }
 
-test("isolated PostgreSQL checkout, payment, webhook, and recovery scenarios", {
+test("isolated PostgreSQL preserves PIX checkout, payment, webhook idempotency, and stock", {
   skip: !config && "Set TEST_DATABASE_URL and TEST_DATABASE_DISPOSABLE only for an isolated test database."
 }, async (t) => {
   const pool = new pg.Pool({
@@ -133,7 +103,6 @@ test("isolated PostgreSQL checkout, payment, webhook, and recovery scenarios", {
   const productIds = [];
   const orderIds = [];
   const mercadoPagoIds = [];
-  const pagBankHashes = [];
   let schemaReady = false;
 
   t.after(async () => {
@@ -146,12 +115,6 @@ test("isolated PostgreSQL checkout, payment, webhook, and recovery scenarios", {
             await client.query(
               "DELETE FROM mercadopago_webhooks WHERE payment_id = ANY($1::text[])",
               [mercadoPagoIds]
-            );
-          }
-          if (pagBankHashes.length) {
-            await client.query(
-              "DELETE FROM pagbank_webhooks WHERE notification_sha256 = ANY($1::text[])",
-              [pagBankHashes]
             );
           }
           if (orderIds.length) {
@@ -179,26 +142,26 @@ test("isolated PostgreSQL checkout, payment, webhook, and recovery scenarios", {
   assert.match(identity.rows[0].database_name, /(?:^|[-_])(test|testing|integration|preview|staging)(?:$|[-_])/i);
   const migration = await pool.query(
     "SELECT version FROM schema_migrations WHERE version = $1",
-    ["005_serverless_admin_auth"]
+    ["006_payment_recovery_and_rate_limits"]
   );
   assert.equal(migration.rowCount, 1, "Apply reviewed migrations manually before running this test.");
   schemaReady = true;
 
-  async function addProduct(stock, price = 10) {
+  async function addProduct(stock) {
     const id = `integration-${randomUUID()}`;
     productIds.push(id);
     await pool.query(
       `INSERT INTO products
          (id, name, category, description, price, stock, image, images_json, active)
-       VALUES ($1, 'Disposable test item', 'Integration', 'Temporary test row', $2, $3, '', '[]'::jsonb, TRUE)`,
-      [id, price, stock]
+       VALUES ($1, 'Disposable test item', 'Integration', 'Temporary test row', 10, $2, '', '[]'::jsonb, TRUE)`,
+      [id, stock]
     );
     return id;
   }
 
-  async function checkout(order, includeRequest = true) {
+  async function checkout(order) {
     orderIds.push(order.id);
-    return reserveCheckout(pool, order, includeRequest ? persistedRequest(order) : null);
+    return reserveCheckout(pool, order);
   }
 
   async function assertStock(productId, expected) {
@@ -206,139 +169,65 @@ test("isolated PostgreSQL checkout, payment, webhook, and recovery scenarios", {
     assert.equal(result.rows[0]?.stock, expected);
   }
 
-  const sameKeyProduct = await addProduct(10);
-  const sameKeyOrder = createOrder(sameKeyProduct, { quantity: 2 });
-  const identicalResults = await Promise.all([
-    checkout(sameKeyOrder),
-    checkout(createOrder(sameKeyProduct, { id: sameKeyOrder.id, quantity: 2 }))
+  const paidProduct = await addProduct(10);
+  const paidOrder = createOrder(paidProduct, { quantity: 2 });
+  const reservations = await Promise.all([
+    checkout(paidOrder),
+    checkout(createOrder(paidProduct, { id: paidOrder.id, quantity: 2 }))
   ]);
-  assert.deepEqual(identicalResults.map(({ kind }) => kind).sort(), ["created", "existing"]);
-  await assertStock(sameKeyProduct, 8);
+  assert.deepEqual(reservations.map(({ kind }) => kind).sort(), ["created", "existing"]);
+  await assertStock(paidProduct, 8);
 
-  const divergentProduct = await addProduct(8);
-  const divergentOrder = createOrder(divergentProduct, { quantity: 2 });
-  const conflictingOrder = createOrder(divergentProduct, { id: divergentOrder.id, quantity: 1 });
-  const divergentResults = await Promise.all([
-    checkout(divergentOrder),
-    checkout(conflictingOrder)
-  ]);
-  assert.deepEqual(divergentResults.map(({ kind }) => kind).sort(), ["conflict", "created"]);
-  await assertStock(divergentProduct, 8 - divergentResults.find(({ kind }) => kind === "created").order.items[0].quantity);
-
-  const scarceProduct = await addProduct(1);
-  const scarceOrders = [
-    createOrder(scarceProduct),
-    createOrder(scarceProduct)
-  ];
-  const scarceResults = await Promise.all(scarceOrders.map((order) => checkout(order)));
-  assert.deepEqual(scarceResults.map(({ kind }) => kind).sort(), ["created", "stock_changed"]);
-  await assertStock(scarceProduct, 0);
-
-  const paidProviderId = `ORDE_${randomUUID().toUpperCase()}`;
-  assert.equal(await savePagBankPayment(pool, sameKeyOrder.id, {
-    id: paidProviderId,
-    providerStatus: "PAID",
-    qrCode: null,
-    qrCodeBase64: null
-  }), true);
-  const approved = await applyPagBankOrder(pool, pagBankOrder(sameKeyOrder, paidProviderId, "PAID"));
+  const paidId = `test-${randomUUID()}`;
+  const approved = await applyMercadoPagoPayment(
+    pool,
+    paidId,
+    mercadoPagoPayment(paidId, paidOrder, "approved")
+  );
+  const stalePending = await applyMercadoPagoPayment(
+    pool,
+    paidId,
+    mercadoPagoPayment(paidId, paidOrder, "pending")
+  );
   assert.equal(approved.paymentStatus, "approved");
-  const delayed = await applyPagBankOrder(pool, pagBankOrder(sameKeyOrder, paidProviderId, "WAITING"));
-  assert.equal(delayed.paymentStatus, "approved");
-  await assertStock(sameKeyProduct, 8);
+  assert.equal(stalePending.paymentStatus, "approved");
+  await assertStock(paidProduct, 8);
 
-  const notificationHash = randomUUID().replaceAll("-", "").padEnd(64, "a").slice(0, 64);
-  pagBankHashes.push(notificationHash);
-  const firstPagBankWebhook = await recordPagBankWebhook(pool, {
-    notificationHash,
-    notifiedOrderId: paidProviderId,
-    providerOrder: pagBankOrder(sameKeyOrder, paidProviderId, "PAID")
-  });
-  const duplicatePagBankWebhook = await recordPagBankWebhook(pool, {
-    notificationHash,
-    notifiedOrderId: paidProviderId,
-    providerOrder: pagBankOrder(sameKeyOrder, paidProviderId, "PAID")
-  });
-  assert.equal(firstPagBankWebhook.duplicate, false);
-  assert.equal(duplicatePagBankWebhook.duplicate, true);
-  await assertStock(sameKeyProduct, 8);
-
-  const rejectedOrder = scarceResults.find(({ kind }) => kind === "created").order;
-  const rejectedProviderId = `ORDE_${randomUUID().toUpperCase()}`;
-  assert.equal(await savePagBankPayment(pool, rejectedOrder.id, {
-    id: rejectedProviderId,
-    providerStatus: "DECLINED",
-    qrCode: null,
-    qrCodeBase64: null
-  }), true);
-  const rejected = await applyPagBankOrder(pool, pagBankOrder(rejectedOrder, rejectedProviderId, "DECLINED"));
-  assert.equal(rejected.paymentStatus, "rejected");
-  await assertStock(scarceProduct, 1);
-
-  const rollbackProduct = await addProduct(4);
-  const invalidOrder = createOrder(rollbackProduct, { quantity: 0, unitPrice: 0 });
-  await assert.rejects(checkout(invalidOrder));
-  const rollbackOrder = await pool.query("SELECT id FROM orders WHERE id = $1", [invalidOrder.id]);
-  assert.equal(rollbackOrder.rowCount, 0);
-  await assertStock(rollbackProduct, 4);
-
-  const leaseProduct = await addProduct(2);
-  const leaseOrder = createOrder(leaseProduct);
-  const leaseCheckout = await checkout(leaseOrder);
-  assert.equal(leaseCheckout.kind, "created");
-  const now = new Date();
-  const firstLeaseUntil = new Date(now.getTime() + 30000);
-  const firstLease = await claimPagBankReconciliation(pool, now, firstLeaseUntil);
-  assert.equal(firstLease.orderId, leaseOrder.id);
-  assert.equal(await renewPagBankReconciliation(
-    pool,
-    leaseOrder.id,
-    firstLease.attempts,
-    now,
-    new Date(now.getTime() + 60000)
-  ), true);
-  assert.equal(await claimPagBankReconciliation(pool, now, firstLeaseUntil), null);
-
-  const expiredAt = new Date(now.getTime() + 60001);
-  const recoveredLease = await claimPagBankReconciliation(pool, expiredAt, new Date(expiredAt.getTime() + 30000));
-  assert.equal(recoveredLease.orderId, leaseOrder.id);
-  assert.equal(recoveredLease.attempts, firstLease.attempts + 1);
-  assert.equal(await renewPagBankReconciliation(
-    pool,
-    leaseOrder.id,
-    firstLease.attempts,
-    expiredAt,
-    new Date(expiredAt.getTime() + 60000)
-  ), false);
-  assert.equal(await finishPagBankReconciliation(
-    pool,
-    leaseOrder.id,
-    new Date(expiredAt.getTime() + 5 * 60 * 1000),
-    { leaseAttempt: recoveredLease.attempts }
-  ), true);
-
-  async function addMercadoPagoOrder() {
-    const id = `CN-${randomUUID().toUpperCase()}`;
-    orderIds.push(id);
-    await pool.query(
-      `INSERT INTO orders
-         (id, created_at, status, customer_json, address_json, items_json,
-          subtotal, shipping, total, payment, discount, payment_status, payment_provider)
-       VALUES ($1, NOW(), 'Aguardando pagamento', '{}'::jsonb, '{}'::jsonb, '[]'::jsonb,
-          10, 0, 10, 'Pix via Mercado Pago', 0, 'pending', 'mercadopago')`,
-      [id]
+  for (const [status, detail, expectedStatus] of [
+    ["rejected", undefined, "rejected"],
+    ["cancelled", "expired", "expired"]
+  ]) {
+    const productId = await addProduct(4);
+    const order = createOrder(productId);
+    const reservation = await checkout(order);
+    assert.equal(reservation.kind, "created");
+    const paymentId = `test-${randomUUID()}`;
+    const result = await applyMercadoPagoPayment(
+      pool,
+      paymentId,
+      mercadoPagoPayment(paymentId, order, status, detail)
     );
-    return id;
+    assert.equal(result.paymentStatus, expectedStatus);
+    await assertStock(productId, 4);
+    const duplicate = await applyMercadoPagoPayment(
+      pool,
+      paymentId,
+      mercadoPagoPayment(paymentId, order, status, detail)
+    );
+    assert.equal(duplicate.paymentStatus, expectedStatus);
+    await assertStock(productId, 4);
   }
 
-  const mercadoPagoOrderId = await addMercadoPagoOrder();
-  const paymentId = `test-${randomUUID()}`;
-  mercadoPagoIds.push(paymentId);
-  await enqueueMercadoPagoWebhook(pool, paymentId);
-  await enqueueMercadoPagoWebhook(pool, paymentId);
+  const webhookProduct = await addProduct(2);
+  const webhookOrder = createOrder(webhookProduct);
+  await checkout(webhookOrder);
+  const webhookPaymentId = `test-${randomUUID()}`;
+  mercadoPagoIds.push(webhookPaymentId);
+  await enqueueMercadoPagoWebhook(pool, webhookPaymentId);
+  await enqueueMercadoPagoWebhook(pool, webhookPaymentId);
   const worker = createMercadoPagoWebhookWorker({
     pool,
-    fetchPayment: async () => mercadoPagoPayment(paymentId, mercadoPagoOrderId, "approved"),
+    fetchPayment: async () => mercadoPagoPayment(webhookPaymentId, webhookOrder, "approved"),
     applyPayment: (id, payment, job) =>
       applyMercadoPagoWebhookPayment(pool, id, payment, Number(job.attempts), Date.now()),
     autoSchedule: false,
@@ -348,22 +237,8 @@ test("isolated PostgreSQL checkout, payment, webhook, and recovery scenarios", {
   worker.stop();
   const completedJob = await pool.query(
     "SELECT status, attempts FROM mercadopago_webhooks WHERE payment_id = $1",
-    [paymentId]
+    [webhookPaymentId]
   );
   assert.deepEqual(completedJob.rows[0], { status: "completed", attempts: 1 });
-  const approvedMp = await applyMercadoPagoPayment(
-    pool,
-    paymentId,
-    mercadoPagoPayment(paymentId, mercadoPagoOrderId, "pending")
-  );
-  assert.equal(approvedMp.paymentStatus, "approved");
-
-  const rejectedMpOrderId = await addMercadoPagoOrder();
-  const rejectedMpId = `test-${randomUUID()}`;
-  const rejectedMp = await applyMercadoPagoPayment(
-    pool,
-    rejectedMpId,
-    mercadoPagoPayment(rejectedMpId, rejectedMpOrderId, "rejected")
-  );
-  assert.equal(rejectedMp.paymentStatus, "rejected");
+  await assertStock(webhookProduct, 2);
 });

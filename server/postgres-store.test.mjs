@@ -1,18 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  applyMercadoPagoPayment,
   applyMercadoPagoWebhookPayment,
-  applyPagBankOrder,
-  claimPagBankCheckout,
+  applyMercadoPagoPayment,
+  assertRuntimeDatabase,
   cleanupExpiredAdminData,
-  persistPagBankRequest,
-  recordPagBankWebhook,
+  expireUnlinkedMercadoPagoOrder,
+  listMercadoPagoOrdersForRecovery,
+  prepareMercadoPagoPaymentAttempt,
   reserveCheckout,
-  savePagBankPayment,
+  saveMercadoPagoPayment,
   updateOrderStatus
 } from "./postgres-store.mjs";
-import { encryptPagBankRequest } from "./pagbank-request-crypto.mjs";
 
 function scriptedPool(handler) {
   const statements = [];
@@ -46,7 +45,8 @@ function checkoutOrder(overrides = {}) {
     discount: 0,
     couponCode: null,
     total: 20,
-    payment: "Pix via PagBank",
+    payment: "Pix via Mercado Pago",
+    paymentProvider: "mercadopago",
     paymentPendingConfiguration: false,
     paymentStatus: "pending",
     paymentPreferenceId: null,
@@ -65,11 +65,34 @@ function emptyOrderLookup(statement) {
   return statement.startsWith("SELECT id, created_at") && statement.includes("FROM orders WHERE id = $1");
 }
 
+test("runtime database guard refuses a schema with missing migrations", async () => {
+  const migrationPool = {
+    async query(sql, values) {
+      if (String(sql).includes("FROM schema_migrations")) {
+        assert.deepEqual(values, [[
+          "001_initial_schema",
+          "002_payment_provider_and_import_tracking",
+          "003_runtime_postgres_webhooks",
+          "004_pagbank_reconciliation",
+          "005_serverless_admin_auth",
+          "006_payment_recovery_and_rate_limits"
+        ]]);
+        return {
+          rows: [
+            { version: "001_initial_schema" },
+            { version: "003_runtime_postgres_webhooks" },
+            { version: "005_serverless_admin_auth" }
+          ],
+          rowCount: 3
+        };
+      }
+      assert.fail(`Unexpected SQL in runtime database guard: ${sql}`);
+    }
+  };
+  await assert.rejects(assertRuntimeDatabase(migrationPool), /missing 002_payment_provider_and_import_tracking, 004_pagbank_reconciliation, 006_payment_recovery_and_rate_limits/);
+});
+
 test("checkout locks inventory and creates order plus items in one PostgreSQL transaction", async () => {
-  const encryptionKey = Buffer.alloc(32, 3);
-  const encryptedPayload = encryptPagBankRequest('{"customer":{"tax_id":"12345678909"}}', encryptionKey);
-  const reservationExpiresAt = "2026-12-03T18:00:00.000Z";
-  const nextAttemptAt = "2026-12-02T18:01:00.000Z";
   const pool = scriptedPool((statement) => {
     if (statement === "BEGIN" || statement === "COMMIT" || statement === "ROLLBACK") return { rowCount: 0, rows: [] };
     if (emptyOrderLookup(statement)) return { rowCount: 0, rows: [] };
@@ -82,64 +105,168 @@ test("checkout locks inventory and creates order plus items in one PostgreSQL tr
     throw new Error(`Unexpected SQL in checkout test: ${statement}`);
   });
 
-  const result = await reserveCheckout(pool, checkoutOrder(), {
-    idempotencyKey: "CN-12345678-1234-4234-8234-123456789012",
-    encryptedPayload,
-    reservationExpiresAt,
-    nextAttemptAt
-  });
+  const result = await reserveCheckout(pool, checkoutOrder());
   const queries = pool.statements.map(({ statement }) => statement);
   assert.equal(result.kind, "created");
   assert.equal(result.needsPayment, true);
-  assert.equal(result.order.paymentProvider, "pagbank");
+  assert.equal(result.order.paymentProvider, "mercadopago");
   assert.ok(queries[0] === "BEGIN");
   assert.ok(queries.some((query) => query.includes("ORDER BY id FOR UPDATE")));
   assert.ok(queries.some((query) => query.startsWith("UPDATE products SET stock = stock -")));
   assert.ok(queries.some((query) => query.startsWith("INSERT INTO orders")));
   assert.ok(queries.some((query) => query.startsWith("INSERT INTO order_items")));
   const orderInsert = pool.statements.find(({ statement }) => statement.startsWith("INSERT INTO orders"));
-  assert.equal(orderInsert.values[22], "CN-12345678-1234-4234-8234-123456789012");
-  assert.deepEqual(JSON.parse(orderInsert.values[23]), encryptedPayload);
-  assert.equal(orderInsert.values[24], "prepared");
-  assert.equal(orderInsert.values[25], reservationExpiresAt);
-  assert.equal(orderInsert.values[26], nextAttemptAt);
-  assert.equal(orderInsert.values[23].includes("12345678909"), false);
+  assert.equal(orderInsert.values[22], "mercadopago");
+  assert.equal(orderInsert.values[23], "CN-12345678-1234-4234-8234-123456789012");
+  assert.equal(orderInsert.statement.includes("pagbank_request_payload"), false);
   assert.equal(queries.at(-1), "COMMIT");
   assert.equal(queries.some((query) => query.startsWith("DELETE FROM")), false);
 });
 
-test("reopening a PagBank attempt reuses the originally persisted idempotency key and ciphertext", async () => {
-  const originalPayload = { version: 1, iv: "original-iv", ciphertext: "original-ciphertext", authTag: "original-tag" };
-  const persistedExpiry = new Date("2026-12-03T18:00:00.000Z");
-  const pool = scriptedPool((statement) => {
-    if (statement === "BEGIN" || statement === "COMMIT" || statement === "ROLLBACK") return { rowCount: 0, rows: [] };
-    if (statement.startsWith("SELECT payment_provider, payment_status")) {
-      return {
-        rowCount: 1,
-        rows: [{
-          payment_provider: "pagbank",
-          payment_status: "pending",
-          stock_released: false,
-          payment_idempotency_key: "CN-12345678-1234-4234-8234-123456789012",
-          pagbank_request_payload: originalPayload,
-          provider_payment_id: null,
-          payment_expires_at: persistedExpiry,
-          stock_reservation_expires_at: persistedExpiry
-        }]
-      };
+test("payment attempt fingerprint and idempotency key are persisted before provider creation", async () => {
+  const order = checkoutOrder();
+  const row = {
+    id: order.id,
+    created_at: new Date(order.createdAt),
+    status: order.status,
+    customer_json: order.customer,
+    address_json: order.address,
+    items_json: order.items,
+    subtotal: order.subtotal,
+    shipping: order.shipping,
+    total: order.total,
+    payment: order.payment,
+    payment_pending: false,
+    tracking_code: null,
+    privacy_acknowledged: true,
+    discount: 0,
+    coupon_code: null,
+    payment_status: "pending",
+    payment_preference_id: null,
+    provider_payment_id: null,
+    payment_qr_code: null,
+    payment_qr_code_base64: null,
+    payment_expires_at: new Date(Date.now() + 60_000),
+    stock_released: false,
+    payment_provider: "mercadopago",
+    payment_creation_fingerprint: null,
+    payment_creation_status: "prepared",
+    payment_creation_attempts: 0,
+    payment_reconcile_attempts: 0,
+    payment_reconcile_next_at: new Date()
+  };
+  const pool = scriptedPool((statement, values) => {
+    if (statement === "BEGIN" || statement === "COMMIT" || statement === "ROLLBACK") {
+      return { rowCount: 0, rows: [] };
     }
-    throw new Error(`Unexpected SQL in persisted retry test: ${statement}`);
+    if (emptyOrderLookup(statement)) return { rowCount: 1, rows: [{ ...row }] };
+    if (statement.startsWith("UPDATE orders SET payment_creation_fingerprint")) {
+      row.payment_creation_fingerprint ||= values[1];
+      row.payment_creation_status = "prepared";
+      row.payment_creation_attempts += 1;
+      row.payment_reconcile_next_at = new Date();
+      return { rowCount: 1, rows: [] };
+    }
+    throw new Error(`Unexpected SQL in payment attempt test: ${statement}`);
   });
 
-  const result = await persistPagBankRequest(pool, "CN-12345678-1234-4234-8234-123456789012", {
-    idempotencyKey: "CN-12345678-1234-4234-8234-123456789012",
-    encryptedPayload: { version: 1, iv: "new-iv", ciphertext: "new-ciphertext", authTag: "new-tag" },
-    expirationDate: "2026-12-04T18:00:00.000Z"
+  const first = await prepareMercadoPagoPaymentAttempt(pool, order.id, "payload-hmac", row.payment_expires_at);
+  const second = await prepareMercadoPagoPaymentAttempt(pool, order.id, "payload-hmac", row.payment_expires_at);
+  const conflict = await prepareMercadoPagoPaymentAttempt(pool, order.id, "different-payload-hmac", row.payment_expires_at);
+  assert.equal(first.kind, "prepared");
+  assert.equal(first.order.paymentCreationFingerprint, "payload-hmac");
+  assert.equal(second.order.paymentCreationAttempts, 2);
+  assert.deepEqual(conflict, { kind: "conflict" });
+  assert.equal(pool.statements.filter(({ statement }) =>
+    statement.startsWith("UPDATE orders SET payment_creation_fingerprint")).length, 2);
+  assert.ok(pool.statements.some(({ statement }) =>
+    statement.includes("payment_idempotency_key = COALESCE(payment_idempotency_key, id)")));
+});
+
+test("automatic reconciliation excludes historical orders from before migration 006", async () => {
+  let statement = "";
+  const orders = await listMercadoPagoOrdersForRecovery({
+    async query(sql) {
+      statement = String(sql);
+      return { rowCount: 0, rows: [] };
+    }
   });
-  assert.equal(result.kind, "existing");
-  assert.deepEqual(result.encryptedPayload, originalPayload);
-  assert.equal(result.expirationDate, persistedExpiry.toISOString());
-  assert.deepEqual(pool.statements.map(({ statement }) => statement), ["BEGIN", "SELECT payment_provider, payment_status, stock_released, payment_idempotency_key, pagbank_request_payload, provider_payment_id, payment_expires_at, stock_reservation_expires_at FROM orders WHERE id = $1 FOR UPDATE", "COMMIT"]);
+  assert.deepEqual(orders, []);
+  assert.match(statement, /payment_creation_status <> 'not_started'/);
+  assert.match(statement, /payment_provider = 'mercadopago'/);
+});
+
+test("unlinked payment expiry releases reserved stock exactly once", async () => {
+  const order = checkoutOrder({
+    paymentExpiresAt: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+    paymentReconcileAttempts: 3
+  });
+  const row = {
+    id: order.id,
+    created_at: new Date(order.createdAt),
+    status: order.status,
+    customer_json: order.customer,
+    address_json: order.address,
+    items_json: order.items,
+    subtotal: order.subtotal,
+    shipping: order.shipping,
+    total: order.total,
+    payment: order.payment,
+    payment_pending: false,
+    tracking_code: null,
+    privacy_acknowledged: true,
+    discount: 0,
+    coupon_code: null,
+    payment_status: "pending",
+    payment_preference_id: null,
+    provider_payment_id: null,
+    payment_qr_code: null,
+    payment_qr_code_base64: null,
+    payment_expires_at: new Date(order.paymentExpiresAt),
+    stock_released: false,
+    payment_provider: "mercadopago",
+    payment_creation_fingerprint: null,
+    payment_creation_status: "prepared",
+    payment_creation_attempts: 1,
+    payment_reconcile_attempts: 3,
+    payment_reconcile_next_at: new Date()
+  };
+  const product = { id: "produto-1", stock: 3 };
+  const pool = {
+    async connect() {
+      return {
+        async query(sql) {
+          const statement = String(sql).replace(/\s+/g, " ").trim();
+          if (["BEGIN", "COMMIT", "ROLLBACK"].includes(statement)) return { rowCount: 0, rows: [] };
+          if (emptyOrderLookup(statement)) return { rowCount: 1, rows: [{ ...row }] };
+          if (statement.startsWith("SELECT line_number, product_id")) {
+            return { rowCount: 1, rows: [{ product_id: product.id, quantity: 2, name: "Enfeite" }] };
+          }
+          if (statement.startsWith("SELECT id, stock FROM products")) {
+            return { rowCount: 1, rows: [{ ...product }] };
+          }
+          if (statement.startsWith("UPDATE products SET stock = stock +")) {
+            product.stock += 2;
+            return { rowCount: 1, rows: [{ id: product.id }] };
+          }
+          if (statement.startsWith("UPDATE orders SET payment_status = 'expired'")) {
+            row.payment_status = "expired";
+            row.status = "Cancelado";
+            row.stock_released = true;
+            return { rowCount: 1, rows: [] };
+          }
+          throw new Error(`Unexpected SQL in expiry test: ${statement}`);
+        },
+        release() {}
+      };
+    }
+  };
+  const now = new Date();
+  assert.equal(await expireUnlinkedMercadoPagoOrder(pool, order.id, now), true);
+  assert.equal(await expireUnlinkedMercadoPagoOrder(pool, order.id, now), false);
+  assert.equal(product.stock, 5);
+  assert.equal(row.payment_status, "expired");
+  assert.equal(row.stock_released, true);
 });
 
 test("insufficient inventory refuses checkout before writing an order or reducing stock", async () => {
@@ -192,7 +319,7 @@ test("order cancellation restores reserved stock and status atomically", async (
     subtotal: "20.00",
     shipping: "0.00",
     total: "20.00",
-    payment: "Pix via PagBank",
+    payment: "Pix via Mercado Pago",
     payment_pending: false,
     tracking_code: null,
     privacy_acknowledged: true,
@@ -205,7 +332,7 @@ test("order cancellation restores reserved stock and status atomically", async (
     payment_qr_code_base64: null,
     payment_expires_at: null,
     stock_released: false,
-    payment_provider: "pagbank"
+    payment_provider: "mercadopago"
   };
   const pool = scriptedPool((statement) => {
     if (statement === "BEGIN" || statement === "COMMIT" || statement === "ROLLBACK") return { rowCount: 0, rows: [] };
@@ -233,7 +360,7 @@ test("order cancellation restores reserved stock and status atomically", async (
   assert.equal(queries.at(-1), "COMMIT");
 });
 
-test("PagBank webhook receipt and payment update are durably idempotent", async () => {
+test("Mercado Pago cannot change historical PagBank orders", async () => {
   const orderRow = {
     id: "CN-ORDER-00000001",
     created_at: new Date("2026-12-02T18:00:00.000Z"),
@@ -259,75 +386,29 @@ test("PagBank webhook receipt and payment update are durably idempotent", async 
     stock_released: false,
     payment_provider: "pagbank"
   };
-  let recorded = false;
-  const product = { id: "produto-1", stock: 3 };
-  const pool = scriptedPool((statement, values) => {
+  const pool = scriptedPool((statement) => {
     if (statement === "BEGIN" || statement === "COMMIT" || statement === "ROLLBACK") return { rowCount: 0, rows: [] };
-    if (statement.startsWith("INSERT INTO pagbank_webhooks")) {
-      if (recorded) return { rowCount: 0, rows: [] };
-      recorded = true;
-      return { rowCount: 1, rows: [{ notification_sha256: values[0] }] };
-    }
     if (statement.startsWith("SELECT id, created_at") && statement.includes("FROM orders WHERE id = $1")) {
       return { rowCount: 1, rows: [orderRow] };
     }
-    if (statement.startsWith("SELECT id FROM orders WHERE payment_provider = 'pagbank'")) {
-      return { rowCount: 0, rows: [] };
-    }
-    if (statement.startsWith("SELECT line_number, product_id")) {
-      return {
-        rowCount: 1,
-        rows: [{ line_number: 0, product_id: "produto-1", name: "Enfeite", quantity: 1, unit_price: "20.00" }]
-      };
-    }
-    if (statement.startsWith("SELECT id, stock FROM products")) return { rowCount: 1, rows: [product] };
-    if (statement.startsWith("UPDATE products SET stock = stock +")) {
-      product.stock += values[1];
-      return { rowCount: 1, rows: [product] };
-    }
-    if (statement.startsWith("UPDATE orders SET pagbank_provider_status")) {
-      return { rowCount: 1, rows: [] };
-    }
-    if (statement.startsWith("UPDATE orders SET payment_status")) {
-      orderRow.payment_status = values[1];
-      orderRow.status = values[2];
-      orderRow.stock_released = values[3];
-      return { rowCount: 1, rows: [] };
-    }
-    if (statement.startsWith("UPDATE orders SET pagbank_reconcile_next_at")) return { rowCount: 1, rows: [] };
-    if (statement.startsWith("UPDATE pagbank_webhooks")) return { rowCount: 1, rows: [] };
-    throw new Error(`Unexpected SQL in PagBank webhook test: ${statement}`);
+    throw new Error(`Unexpected SQL in historical payment test: ${statement}`);
   });
-  const notification = {
-    notificationHash: "a".repeat(64),
-    notifiedOrderId: "ORDE_TEST",
-    providerOrder: {
-      id: "ORDE_TEST",
-      reference_id: orderRow.id,
-      charges: [{
-        status: "PAID",
-        amount: { currency: "BRL", value: 2000 },
-        payment_method: { type: "PIX" }
-      }]
-    }
-  };
-
-  const first = await recordPagBankWebhook(pool, notification);
-  const duplicate = await recordPagBankWebhook(pool, notification);
-  const statements = pool.statements.map(({ statement }) => statement);
-  assert.equal(first.duplicate, false);
-  assert.equal(first.result.paymentStatus, "approved");
-  assert.equal(duplicate.duplicate, true);
-  assert.equal(duplicate.result.paymentStatus, "approved");
-  assert.equal(orderRow.status, "Em separação");
-  assert.equal(orderRow.stock_released, false);
-  assert.equal(product.stock, 3);
-  assert.equal(statements.filter((query) => query.startsWith("UPDATE orders SET payment_status")).length, 1);
-  assert.equal(statements.filter((query) => query.startsWith("UPDATE pagbank_webhooks")).length, 1);
-  assert.equal(statements.filter((query) => query.startsWith("UPDATE products")).length, 0);
+  const applied = await applyMercadoPagoPayment(pool, "987654321", {
+    id: "987654321",
+    external_reference: orderRow.id,
+    status: "approved",
+    payment_method_id: "pix",
+    payment_type_id: "bank_transfer",
+    currency_id: "BRL",
+    transaction_amount: 20
+  });
+  assert.equal(applied, null);
+  assert.equal(orderRow.payment_provider, "pagbank");
+  assert.equal(orderRow.payment_status, "pending");
+  assert.equal(pool.statements.some(({ statement }) => statement.startsWith("UPDATE orders")), false);
 });
 
-test("legacy Mercado Pago payment updates persist without changing the order status", async () => {
+test("Mercado Pago PIX confirmation is idempotent and leaves order fulfillment status unchanged", async () => {
   const orderRow = {
     id: "CN-ORDER-00000001",
     created_at: new Date("2026-12-02T18:00:00.000Z"),
@@ -361,7 +442,7 @@ test("legacy Mercado Pago payment updates persist without changing the order sta
     if (statement.startsWith("SELECT id FROM orders WHERE payment_provider = 'mercadopago'")) {
       return { rowCount: 0, rows: [] };
     }
-    if (statement.startsWith("UPDATE orders SET provider_payment_id")) {
+    if (statement.startsWith("UPDATE orders SET provider_payment_id") && statement.includes("payment_status = $3")) {
       orderRow.provider_payment_id = values[1];
       orderRow.payment_status = values[2];
       orderRow.payment = values[3];
@@ -389,6 +470,104 @@ test("legacy Mercado Pago payment updates persist without changing the order sta
   assert.equal(orderRow.payment_provider, "mercadopago");
   assert.equal(orderRow.status, "Aguardando pagamento");
   assert.equal(statements.filter((query) => query.startsWith("UPDATE orders SET provider_payment_id")).length, 1);
+});
+
+test("rejected Mercado Pago PIX releases reserved stock exactly once", async () => {
+  const orderRow = {
+    id: "CN-ORDER-00000001",
+    created_at: new Date("2026-12-02T18:00:00.000Z"),
+    status: "Aguardando pagamento",
+    customer_json: {},
+    address_json: {},
+    items_json: [{ id: "produto-1", name: "Enfeite", quantity: 2, unitPrice: 10 }],
+    subtotal: "20.00",
+    shipping: "0.00",
+    total: "20.00",
+    payment: "Pix via Mercado Pago",
+    payment_pending: false,
+    tracking_code: null,
+    privacy_acknowledged: true,
+    discount: "0.00",
+    coupon_code: null,
+    payment_status: "pending",
+    payment_preference_id: null,
+    provider_payment_id: null,
+    payment_qr_code: "pix-code",
+    payment_qr_code_base64: "image",
+    payment_expires_at: null,
+    stock_released: false,
+    payment_provider: "mercadopago"
+  };
+  const product = { id: "produto-1", stock: 3 };
+  const pool = scriptedPool((statement, values) => {
+    if (statement === "BEGIN" || statement === "COMMIT" || statement === "ROLLBACK") {
+      return { rowCount: 0, rows: [] };
+    }
+    if (statement.startsWith("SELECT id, created_at") && statement.includes("FROM orders WHERE id = $1")) {
+      return { rowCount: 1, rows: [{ ...orderRow }] };
+    }
+    if (statement.startsWith("SELECT id FROM orders WHERE payment_provider = 'mercadopago'")) {
+      return { rowCount: 0, rows: [] };
+    }
+    if (statement.startsWith("UPDATE orders SET provider_payment_id") &&
+        statement.includes("payment_qr_code = COALESCE($3, payment_qr_code)")) {
+      orderRow.provider_payment_id = values[1];
+      orderRow.payment_qr_code = values[2];
+      orderRow.payment_qr_code_base64 = values[3];
+      orderRow.payment_expires_at = values[4];
+      return { rowCount: 1, rows: [] };
+    }
+    if (statement.startsWith("SELECT line_number, product_id")) {
+      return {
+        rowCount: 1,
+        rows: [{ line_number: 0, product_id: "produto-1", name: "Enfeite", quantity: 2, unit_price: "10.00" }]
+      };
+    }
+    if (statement.startsWith("SELECT id, stock FROM products")) return { rowCount: 1, rows: [product] };
+    if (statement.startsWith("UPDATE products SET stock = stock +")) {
+      product.stock += values[1];
+      return { rowCount: 1, rows: [product] };
+    }
+    if (statement.startsWith("UPDATE orders SET provider_payment_id") && statement.includes("payment_status = $3")) {
+      orderRow.provider_payment_id = values[1];
+      orderRow.payment_status = values[2];
+      orderRow.payment = values[3];
+      orderRow.status = values[4];
+      orderRow.stock_released = values[5];
+      return { rowCount: 1, rows: [] };
+    }
+    throw new Error(`Unexpected SQL in Mercado Pago stock release test: ${statement}`);
+  });
+  const rejectedPayment = {
+    id: "987654321",
+    external_reference: orderRow.id,
+    status: "rejected",
+    currency_id: "BRL",
+    transaction_amount: 20,
+    payment_method_id: "pix",
+    payment_type_id: "bank_transfer"
+  };
+
+  assert.equal(await saveMercadoPagoPayment(pool, orderRow.id, {
+    id: rejectedPayment.id,
+    providerStatus: rejectedPayment.status,
+    qrCode: "pix-code",
+    qrCodeBase64: "image",
+    expiresAt: "2026-12-03T18:00:00.000Z"
+  }), true);
+  assert.equal(orderRow.payment_status, "pending");
+  const first = await applyMercadoPagoPayment(pool, rejectedPayment.id, rejectedPayment);
+  const duplicate = await applyMercadoPagoPayment(pool, rejectedPayment.id, rejectedPayment);
+  const statements = pool.statements.map(({ statement }) => statement);
+  assert.equal(first.paymentStatus, "rejected");
+  assert.equal(duplicate.paymentStatus, "rejected");
+  assert.equal(orderRow.status, "Cancelado");
+  assert.equal(orderRow.stock_released, true);
+  assert.equal(product.stock, 5);
+  assert.equal(statements.filter((query) => query.startsWith("UPDATE products SET stock = stock +")).length, 1);
+  assert.equal(statements.filter((query) =>
+    query.startsWith("UPDATE orders SET provider_payment_id") && query.includes("payment_status = $3")
+  ).length, 1);
 });
 
 function createMutex() {
@@ -449,7 +628,8 @@ function concurrentCheckoutPool(initialStock) {
               subtotal, shipping, total, payment, payment_pending, tracking_code,
               privacy_acknowledged, discount, coupon_code, payment_status,
               payment_preference_id, provider_payment_id, payment_qr_code,
-              payment_qr_code_base64, payment_expires_at, stock_released
+              payment_qr_code_base64, payment_expires_at, stock_released,
+              payment_provider, payment_idempotency_key
             ] = values;
             orders.set(id, {
               id, created_at, status,
@@ -460,8 +640,8 @@ function concurrentCheckoutPool(initialStock) {
               privacy_acknowledged, discount, coupon_code, payment_status,
               payment_preference_id, provider_payment_id, payment_qr_code,
               payment_qr_code_base64, payment_expires_at, stock_released,
-              payment_provider: "pagbank",
-              pagbank_request_payload: values[23] == null ? null : JSON.parse(values[23])
+              payment_provider,
+              payment_idempotency_key
             });
             return { rowCount: 1, rows: [] };
           }
@@ -482,19 +662,12 @@ function concurrentCheckoutPool(initialStock) {
 test("simultaneous identical checkout keys reserve stock once and share the saved order", async () => {
   const pool = concurrentCheckoutPool(3);
   const order = checkoutOrder();
-  const pagBankRequest = {
-    idempotencyKey: order.id,
-    encryptedPayload: { version: 1, iv: "iv", ciphertext: "ciphertext", authTag: "tag" },
-    reservationExpiresAt: "2026-12-03T18:00:00.000Z",
-    nextAttemptAt: "2026-12-02T18:01:00.000Z"
-  };
   const [first, second] = await Promise.all([
-    reserveCheckout(pool, order, pagBankRequest),
-    reserveCheckout(pool, { ...order, items: order.items.map((item) => ({ ...item })) }, pagBankRequest)
+    reserveCheckout(pool, order),
+    reserveCheckout(pool, { ...order, items: order.items.map((item) => ({ ...item })) })
   ]);
   assert.deepEqual([first.kind, second.kind].sort(), ["created", "existing"]);
   assert.equal(first.order.id, second.order.id);
-  assert.deepEqual(second.encryptedPayload, pagBankRequest.encryptedPayload);
   assert.equal(pool.products.get("produto-1").stock, 1);
   assert.equal(pool.orders.size, 1);
   assert.equal(pool.statements.filter((statement) => statement.startsWith("INSERT INTO orders")).length, 1);
@@ -543,27 +716,6 @@ test("different concurrent keys cannot reserve more stock than is available", as
   assert.equal(pool.statements.filter((statement) => statement.startsWith("INSERT INTO orders")).length, 1);
 });
 
-test("only one simultaneous checkout request acquires the persisted payment lease", async () => {
-  let leaseUntil = null;
-  let attempts = 0;
-  const pool = {
-    async query(sql, values) {
-      assert.match(sql, /pagbank_request_payload IS NOT NULL/);
-      if (leaseUntil != null && leaseUntil > values[1]) return { rows: [] };
-      leaseUntil = values[2];
-      attempts += 1;
-      return { rows: [{ pagbank_reconcile_attempts: attempts }] };
-    }
-  };
-  const now = new Date();
-  const [first, second] = await Promise.all([
-    claimPagBankCheckout(pool, "CN-12345678-1234-4234-8234-123456789012", now, new Date(now.getTime() + 30000)),
-    claimPagBankCheckout(pool, "CN-12345678-1234-4234-8234-123456789012", now, new Date(now.getTime() + 30000))
-  ]);
-  assert.equal([first, second].filter((attempt) => attempt != null).length, 1);
-  assert.equal(attempts, 1);
-});
-
 test("a stale Mercado Pago worker generation cannot apply its fetched payment", async () => {
   const pool = scriptedPool((statement) => {
     if (statement === "BEGIN" || statement === "COMMIT" || statement === "ROLLBACK") {
@@ -583,112 +735,6 @@ test("a stale Mercado Pago worker generation cannot apply its fetched payment", 
   );
   assert.deepEqual(result, { kind: "lease_lost" });
   assert.equal(pool.statements.some(({ statement }) => statement.includes("UPDATE orders")), false);
-});
-
-test("a stale PagBank lease cannot persist a provider response", async () => {
-  const statements = [];
-  const pool = {
-    async connect() {
-      return {
-        async query(sql) {
-          const statement = String(sql).replace(/\s+/g, " ").trim();
-          statements.push(statement);
-          if (statement === "BEGIN" || statement === "COMMIT" || statement === "ROLLBACK") {
-            return { rowCount: 0, rows: [] };
-          }
-          if (statement.startsWith("SELECT id FROM orders")) return { rowCount: 0, rows: [] };
-          throw new Error(`Unexpected SQL in stale PagBank worker test: ${statement}`);
-        },
-        release() {}
-      };
-    }
-  };
-  const saved = await savePagBankPayment(pool, "CN-ORDER-00000001", {
-    id: "ORDE_AAAA1111-BBBB-2222-CCCC-333333333333",
-    providerStatus: "WAITING",
-    qrCode: "pix-copy-paste",
-    qrCodeBase64: null
-  }, { leaseAttempt: 1 });
-  assert.equal(saved, false);
-  assert.ok(statements.some((statement) => statement.includes("pagbank_reconcile_attempts = $2")));
-  assert.equal(statements.some((statement) => statement.startsWith("UPDATE orders SET provider_payment_id")), false);
-});
-
-test("a terminal PagBank response stays due for reconciliation until its payment state is committed", async () => {
-  const row = {
-    id: "CN-ORDER-00000001",
-    created_at: new Date("2026-12-02T18:00:00.000Z"),
-    status: "Aguardando pagamento",
-    customer_json: {},
-    address_json: {},
-    items_json: [],
-    subtotal: "10.00",
-    shipping: "0.00",
-    total: "10.00",
-    payment: "Pix via PagBank",
-    payment_pending: false,
-    tracking_code: null,
-    privacy_acknowledged: true,
-    discount: "0.00",
-    coupon_code: null,
-    payment_status: "pending",
-    payment_preference_id: null,
-    provider_payment_id: null,
-    payment_qr_code: null,
-    payment_qr_code_base64: null,
-    payment_expires_at: null,
-    stock_released: false,
-    payment_provider: "pagbank"
-  };
-  let reconcileNextAt = null;
-  const pool = scriptedPool((statement, values) => {
-    if (statement === "BEGIN" || statement === "COMMIT" || statement === "ROLLBACK") {
-      return { rowCount: 0, rows: [] };
-    }
-    if (statement.startsWith("SELECT id, created_at") && statement.includes("FROM orders WHERE id = $1")) {
-      return { rowCount: 1, rows: [{ ...row }] };
-    }
-    if (statement.startsWith("SELECT id FROM orders")) return { rowCount: 0, rows: [] };
-    if (statement.startsWith("UPDATE orders SET provider_payment_id")) {
-      row.provider_payment_id = values[1];
-      reconcileNextAt = new Date(Date.now() + 5 * 60 * 1000);
-      return { rowCount: 1, rows: [] };
-    }
-    if (statement.startsWith("UPDATE orders SET pagbank_provider_status")) return { rowCount: 1, rows: [] };
-    if (statement.startsWith("UPDATE orders SET payment_status")) {
-      row.payment_status = values[1];
-      row.status = values[2];
-      row.stock_released = values[3];
-      reconcileNextAt = null;
-      return { rowCount: 1, rows: [] };
-    }
-    throw new Error(`Unexpected SQL in terminal PagBank recovery test: ${statement}`);
-  });
-
-  assert.equal(await savePagBankPayment(pool, row.id, {
-    id: "ORDE_TEST",
-    providerStatus: "PAID",
-    qrCode: null,
-    qrCodeBase64: null
-  }), true);
-  assert.ok(reconcileNextAt > new Date());
-  assert.equal(row.payment_status, "pending");
-  assert.ok(pool.statements.some(({ statement }) =>
-    statement.includes("pagbank_reconcile_next_at = NOW() + INTERVAL '5 minutes'")
-  ));
-
-  const applied = await applyPagBankOrder(pool, {
-    id: "ORDE_TEST",
-    reference_id: row.id,
-    charges: [{
-      payment_method: { type: "PIX" },
-      amount: { currency: "BRL", value: 1000 },
-      status: "PAID"
-    }]
-  });
-  assert.equal(applied.paymentStatus, "approved");
-  assert.equal(row.payment_status, "approved");
-  assert.equal(reconcileNextAt, null);
 });
 
 test("admin cleanup removes only expired sessions and out-of-window login attempts in small batches", async () => {

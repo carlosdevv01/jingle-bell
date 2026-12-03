@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { Readable } from "node:stream";
 import test from "node:test";
 import { createApplication } from "./server.mjs";
@@ -129,6 +129,164 @@ async function call(application, method, url, options) {
   };
 }
 
+test("public store configuration route reports missing Mercado Pago settings", async (t) => {
+  const keys = [
+    "MERCADOPAGO_ENVIRONMENT",
+    "MERCADOPAGO_ACCESS_TOKEN",
+    "MERCADOPAGO_WEBHOOK_SECRET",
+    "PUBLIC_BASE_URL",
+    "VERCEL_ENV"
+  ];
+  const originalEnvironment = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  for (const key of keys) delete process.env[key];
+  t.after(() => {
+    for (const [key, value] of Object.entries(originalEnvironment)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  const pool = {
+    async query(sql) {
+      assert.match(String(sql), /FROM products/);
+      return { rowCount: 0, rows: [] };
+    }
+  };
+  const application = await createApplication({ pool, assertDatabase: false });
+  t.after(() => application.close());
+
+  const result = await call(application, "GET", "/api/store");
+  assert.equal(result.status, 200);
+  assert.match(result.headers["content-security-policy"], /script-src 'self'/);
+  assert.equal(result.body.paymentConfigured, false);
+  assert.match(result.body.paymentConfigurationMessage, /MERCADOPAGO_ACCESS_TOKEN/);
+});
+
+test("public payment-status lookups are rate-limited per client IP", async (t) => {
+  const previousSecret = process.env.CRON_SECRET;
+  process.env.CRON_SECRET = "rate-limit-test-secret";
+  t.after(() => {
+    if (previousSecret === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = previousSecret;
+  });
+  const buckets = new Map();
+  const pool = {
+    async query(sql, values = []) {
+      assert.match(String(sql), /INSERT INTO public_api_rate_limits/);
+      const [key, now, windowMs] = values;
+      const current = buckets.get(key);
+      const nowMs = new Date(now).getTime();
+      if (!current || current.startedAt <= nowMs - windowMs) {
+        buckets.set(key, { startedAt: nowMs, count: 1 });
+      } else {
+        current.count += 1;
+      }
+      const bucket = buckets.get(key);
+      return {
+        rowCount: 1,
+        rows: [{
+          request_count: bucket.count,
+          window_started_at: new Date(bucket.startedAt)
+        }]
+      };
+    }
+  };
+  const application = await createApplication({ pool, assertDatabase: false });
+  t.after(() => application.close());
+
+  const responses = [];
+  for (let attempt = 0; attempt < 31; attempt += 1) {
+    responses.push(await call(application, "GET", "/api/orders/not-a-valid-id/payment"));
+  }
+  assert.ok(responses.slice(0, 30).every((response) => response.status === 400));
+  assert.equal(responses[30].status, 429);
+  assert.ok(Number(responses[30].headers["retry-after"]) > 0);
+});
+
+test("legacy PagBank order status remains locally readable without provider access", async (t) => {
+  const previousSecret = process.env.CRON_SECRET;
+  const paymentKeys = ["MERCADOPAGO_ENVIRONMENT", "MERCADOPAGO_ACCESS_TOKEN", "MERCADOPAGO_WEBHOOK_SECRET", "PUBLIC_BASE_URL"];
+  const previousPaymentValues = Object.fromEntries(paymentKeys.map((key) => [key, process.env[key]]));
+  process.env.CRON_SECRET = "pagbank-history-test-secret";
+  for (const key of paymentKeys) delete process.env[key];
+  t.after(() => {
+    if (previousSecret === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = previousSecret;
+    for (const [key, value] of Object.entries(previousPaymentValues)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const rateLimits = new Map();
+  let orderReads = 0;
+  const pool = {
+    async query(sql, values = []) {
+      const statement = String(sql);
+      if (statement.includes("INSERT INTO public_api_rate_limits")) {
+        const [key, now, windowMs] = values;
+        const current = rateLimits.get(key);
+        const nowMs = new Date(now).getTime();
+        if (!current || current.startedAt <= nowMs - windowMs) {
+          rateLimits.set(key, { startedAt: nowMs, count: 1 });
+        } else {
+          current.count += 1;
+        }
+        const bucket = rateLimits.get(key);
+        return { rowCount: 1, rows: [{ request_count: bucket.count, window_started_at: new Date(bucket.startedAt) }] };
+      }
+      if (statement.includes("FROM orders WHERE id = $1")) {
+        orderReads += 1;
+        assert.equal(values[0], "CN-LEGACY-00000001");
+        return {
+          rowCount: 1,
+          rows: [{
+            id: values[0],
+            created_at: new Date("2025-12-01T10:00:00Z"),
+            status: "Entregue",
+            customer_json: { name: "Cliente antigo", email: "legacy@example.com", phone: "" },
+            address_json: {},
+            items_json: [],
+            subtotal: "50.00",
+            shipping: "0.00",
+            total: "50.00",
+            payment: "Pix via PagBank",
+            payment_pending: false,
+            tracking_code: null,
+            privacy_acknowledged: true,
+            discount: "0.00",
+            coupon_code: null,
+            payment_status: "approved",
+            payment_preference_id: null,
+            provider_payment_id: "ORDE_LEGACY",
+            payment_qr_code: null,
+            payment_qr_code_base64: null,
+            payment_expires_at: null,
+            stock_released: false,
+            payment_provider: "pagbank",
+            payment_creation_status: "not_started",
+            payment_creation_attempts: 0,
+            payment_reconcile_attempts: 0,
+            payment_reconcile_next_at: null
+          }]
+        };
+      }
+      assert.fail(`Unexpected SQL in PagBank history test: ${statement}`);
+    }
+  };
+  const application = await createApplication({ pool, assertDatabase: false });
+  t.after(() => application.close());
+
+  const result = await call(application, "GET", "/api/orders/CN-LEGACY-00000001/payment");
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body, {
+    orderId: "CN-LEGACY-00000001",
+    paymentStatus: "approved",
+    total: 50,
+    provider: "pagbank"
+  });
+  assert.equal(orderReads, 1);
+});
+
 test("admin setup is single-winner and sessions persist across application instances and logout", async (t) => {
   const pool = new SharedAuthPool();
   const first = await createApplication({ pool, assertDatabase: false });
@@ -211,9 +369,9 @@ test("simultaneous admin login attempts are serialized and protected routes reje
   assert.deepEqual([...pool.attempts.values()].map(({ attempts: count }) => count), [8]);
 });
 
-test("PagBank HTTP handler authenticates the exact raw body and enforces the one MiB limit", async (t) => {
+test("Mercado Pago webhook authenticates notifications before queueing payment IDs", async (t) => {
   const originalEnvironment = Object.fromEntries(
-    ["PAGBANK_ENVIRONMENT", "PAGBANK_ACCESS_TOKEN", "PUBLIC_BASE_URL"]
+    ["MERCADOPAGO_ENVIRONMENT", "MERCADOPAGO_ACCESS_TOKEN", "MERCADOPAGO_WEBHOOK_SECRET", "PUBLIC_BASE_URL", "VERCEL_ENV"]
       .map((key) => [key, process.env[key]])
   );
   t.after(() => {
@@ -222,30 +380,47 @@ test("PagBank HTTP handler authenticates the exact raw body and enforces the one
       else process.env[key] = value;
     }
   });
-  process.env.PAGBANK_ENVIRONMENT = "sandbox";
-  process.env.PAGBANK_ACCESS_TOKEN = "sandbox-test-token";
+  process.env.MERCADOPAGO_ENVIRONMENT = "test";
+  process.env.MERCADOPAGO_ACCESS_TOKEN = "TEST-webhook-token";
+  process.env.MERCADOPAGO_WEBHOOK_SECRET = "webhook-test-secret";
   process.env.PUBLIC_BASE_URL = "https://store.example.test";
+  delete process.env.VERCEL_ENV;
 
-  const application = await createApplication({ pool: new SharedAuthPool(), assertDatabase: false });
+  const queuedPayments = [];
+  const pool = {
+    async query(sql, values) {
+      assert.match(String(sql), /INSERT INTO mercadopago_webhooks/);
+      queuedPayments.push(values[0]);
+      return { rowCount: 1, rows: [] };
+    }
+  };
+  const application = await createApplication({ pool, assertDatabase: false });
   t.after(() => application.close());
-  const rawBody = Buffer.from('{\n  "id":');
-  const authenticityToken = createHash("sha256")
-    .update(process.env.PAGBANK_ACCESS_TOKEN)
-    .update("-")
-    .update(rawBody)
+  const paymentId = "987654321";
+  const requestId = "request-mercadopago";
+  const timestamp = "1704908010";
+  const manifest = `id:${paymentId};request-id:${requestId};ts:${timestamp};`;
+  const signature = createHmac("sha256", process.env.MERCADOPAGO_WEBHOOK_SECRET)
+    .update(manifest)
     .digest("hex");
-  const signedMalformedJson = await call(application, "POST", "/api/webhooks/pagbank", {
-    body: rawBody,
-    headers: { "x-authenticity-token": authenticityToken }
+  const url = `/api/webhooks/mercadopago?type=payment&data.id=${paymentId}`;
+  const invalid = await call(application, "POST", url, {
+    body: {},
+    headers: { "x-signature": `ts=${timestamp},v1=${"0".repeat(64)}`, "x-request-id": requestId }
   });
-  assert.equal(signedMalformedJson.status, 400);
-  assert.equal(signedMalformedJson.body.error, "A notificação PagBank não contém um JSON válido.");
-
-  const tooLarge = await call(application, "POST", "/api/webhooks/pagbank", {
-    body: Buffer.alloc(1024 * 1024 + 1),
-    headers: { "x-authenticity-token": authenticityToken }
+  assert.equal(invalid.status, 401);
+  assert.equal(queuedPayments.length, 0);
+  const tooLarge = await call(application, "POST", url, {
+    body: Buffer.alloc(1024 * 1024 + 1)
   });
   assert.equal(tooLarge.status, 413);
+  const verified = await call(application, "POST", url, {
+    body: {},
+    headers: { "x-signature": `ts=${timestamp},v1=${signature}`, "x-request-id": requestId }
+  });
+  assert.equal(verified.status, 200);
+  assert.deepEqual(verified.body, { received: true });
+  assert.deepEqual(queuedPayments, [paymentId]);
 });
 
 test("API adapter returns the existing JSON 404 shape for unknown API routes", async (t) => {
@@ -258,15 +433,38 @@ test("API adapter returns the existing JSON 404 shape for unknown API routes", a
 
 test("Cron handler rejects missing secrets and accepts an authenticated empty batch", async (t) => {
   const previousSecret = process.env.CRON_SECRET;
+  const previousVercelEnvironment = process.env.VERCEL_ENV;
+  const paymentKeys = [
+    "MERCADOPAGO_ENVIRONMENT",
+    "MERCADOPAGO_ACCESS_TOKEN",
+    "MERCADOPAGO_WEBHOOK_SECRET",
+    "PUBLIC_BASE_URL"
+  ];
+  const previousPaymentValues = Object.fromEntries(paymentKeys.map((key) => [key, process.env[key]]));
   process.env.CRON_SECRET = "cron-test-secret";
+  process.env.MERCADOPAGO_ENVIRONMENT = "test";
+  process.env.MERCADOPAGO_ACCESS_TOKEN = "TEST-cron-test";
+  process.env.MERCADOPAGO_WEBHOOK_SECRET = "webhook-cron-test";
+  process.env.PUBLIC_BASE_URL = "https://loja.example.com";
+  delete process.env.VERCEL_ENV;
   t.after(() => {
     if (previousSecret === undefined) delete process.env.CRON_SECRET;
     else process.env.CRON_SECRET = previousSecret;
+    if (previousVercelEnvironment === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = previousVercelEnvironment;
+    for (const [key, value] of Object.entries(previousPaymentValues)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   });
   const pool = {
     async query(sql) {
       const statement = String(sql);
       if (statement.includes("WITH candidate AS")) return { rowCount: 0, rows: [] };
+      if (statement.includes("FROM orders") && statement.includes("payment_reconcile_next_at")) {
+        return { rowCount: 0, rows: [] };
+      }
+      if (statement.includes("DELETE FROM public_api_rate_limits")) return { rowCount: 0, rows: [] };
       if (statement.includes("FROM admin_sessions") || statement.includes("FROM admin_login_attempts")) {
         return { rowCount: 0, rows: [] };
       }
@@ -286,5 +484,18 @@ test("Cron handler rejects missing secrets and accepts an authenticated empty ba
     headers: { authorization: "Bearer cron-test-secret" }
   });
   assert.equal(authorized.status, 200);
-  assert.deepEqual(authorized.body, { processed: 0, cleanup: { sessions: 0, attempts: 0 } });
+  assert.deepEqual(authorized.body, {
+    processed: 0,
+    recovery: { recovered: 0, expired: 0 },
+    cleanup: { sessions: 0, attempts: 0 },
+    rateLimitRowsDeleted: 0
+  });
+
+  process.env.VERCEL_ENV = "production";
+  process.env.MERCADOPAGO_ENVIRONMENT = "production";
+  process.env.MERCADOPAGO_ACCESS_TOKEN = "APP_USR-cron-test";
+  const productionCron = await call(application, "GET", "/api/cron/mercadopago", {
+    headers: { authorization: "Bearer cron-test-secret" }
+  });
+  assert.equal(productionCron.status, 200);
 });

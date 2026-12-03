@@ -9,7 +9,8 @@ const rollbackDataTables = {
   "002_payment_provider_and_import_tracking": ["orders", "sqlite_migration_sources", "sqlite_migration_conflicts"],
   "003_runtime_postgres_webhooks": ["pagbank_webhooks"],
   "004_pagbank_reconciliation": ["orders"],
-  "005_serverless_admin_auth": ["admin_sessions", "admin_login_attempts"]
+  "005_serverless_admin_auth": ["admin_sessions", "admin_login_attempts"],
+  "006_payment_recovery_and_rate_limits": ["orders", "mercadopago_webhooks", "public_api_rate_limits"]
 };
 
 async function loadMigrations(directory) {

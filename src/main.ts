@@ -200,7 +200,7 @@ function render() {
       <section class="trust-strip" aria-label="Benefícios da loja">
         <div><span class="trust-icon">♧</span><span><b>Entrega para todo o Brasil</b><small>Seu Natal chega até você</small></span></div>
         <div><span class="trust-icon">♡</span><span><b>Escolhas cheias de carinho</b><small>Detalhes para guardar na memória</small></span></div>
-        <div><span class="trust-icon">✧</span><span><b>Compra protegida</b><small>Pagamento seguro via PagBank</small></span></div>
+        <div><span class="trust-icon">✧</span><span><b>Compra protegida</b><small>Pagamento seguro via Mercado Pago</small></span></div>
       </section>
       <section class="category-section section-wrap" id="categorias">
         <div class="section-heading"><div><span class="eyebrow dark">ENCONTRE SEU ENCANTO</span><h2>Um Natal para <em>cada cantinho</em></h2></div>
@@ -223,7 +223,7 @@ function render() {
       <div><h3>Explore</h3><a href="#colecao">Nossa coleção</a><a href="#categorias">Categorias</a><a href="#ofertas">Ofertas especiais</a></div>
       <div><h3>Atendimento</h3><a href="https://instagram.com/lojacasadenatal" target="_blank" rel="noreferrer">Fale com a gente no Instagram</a><a href="https://instagram.com/lojacasadenatal" target="_blank" rel="noreferrer">@lojacasadenatal</a></div>
       <div class="footer-news"><h3>Uma dose de encanto</h3><p>Novidades e inspiração para um Natal inesquecível.</p><a class="footer-instagram" href="https://instagram.com/lojacasadenatal" target="_blank" rel="noreferrer">Acompanhe nosso Instagram <span>↗</span></a></div>
-    </div><details class="privacy-disclosure" id="privacidade"><summary>Aviso de Privacidade e LGPD</summary><p>Nome, e-mail, telefone, endereço/CEP e itens são utilizados para processar pedidos. Para novos pedidos, o CPF/CNPJ informado é enviado ao PagBank para processar o Pix; dados de pagamento não são armazenados pela loja. Pedidos antigos podem continuar vinculados ao Mercado Pago. O CEP também é consultado no serviço público ViaCEP. Os dados dos pedidos são mantidos no banco da loja. Antes de publicar, a Casa de Natal deve identificar o controlador, informar um canal para solicitações dos titulares e definir prazos de retenção e eliminação, além de revisar este aviso para os fornecedores efetivamente contratados. Solicitações de confirmação, acesso, correção ou eliminação podem ser feitas pelo canal oficial que a loja vier a publicar.</p></details><div class="footer-bottom"><span>© ${new Date().getFullYear()} Casa de Natal. Todos os direitos reservados.</span><span>Uma loja feita para celebrar ✦</span><button data-action="admin" class="footer-admin">Acesso administrativo</button></div></footer>
+    </div><details class="privacy-disclosure" id="privacidade"><summary>Aviso de Privacidade e LGPD</summary><p>Nome, e-mail, telefone, endereço/CEP e itens são utilizados para processar pedidos. Para novos pedidos, o CPF/CNPJ informado é enviado ao Mercado Pago para processar o Pix; dados bancários não são armazenados pela loja. Pedidos antigos podem continuar vinculados ao PagBank ou ao Mercado Pago. O CEP também é consultado no serviço público ViaCEP. Os dados dos pedidos são mantidos no banco da loja. Antes de publicar, a Casa de Natal deve identificar o controlador, informar um canal para solicitações dos titulares e definir prazos de retenção e eliminação, além de revisar este aviso para os fornecedores efetivamente contratados. Solicitações de confirmação, acesso, correção ou eliminação podem ser feitas pelo canal oficial que a loja vier a publicar.</p></details><div class="footer-bottom"><span>© ${new Date().getFullYear()} Casa de Natal. Todos os direitos reservados.</span><span>Uma loja feita para celebrar ✦</span><button data-action="admin" class="footer-admin">Acesso administrativo</button></div></footer>
     <div id="overlay-root"></div>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>`;
   attachImageFallbacks();
@@ -294,7 +294,7 @@ function openCart() {
   showPanel(`<div class="drawer-header"><div><span class="eyebrow dark">SUA SELEÇÃO</span><h2>Sacola <span>(${cartCount()})</span></h2></div><button class="close-button" data-action="close" aria-label="Fechar">×</button></div>
     ${lines.length ? `<div class="free-shipping-note">✦ Frete grátis em todos os pedidos durante a Promoção de Natal.</div>` : ""}
     ${lines.length ? `<div class="cart-lines">${lines.map(({ product, line }) => `<div class="cart-line"><img src="${e(safeImage(product!.image))}" alt="" /><div class="cart-line-info"><b>${e(product!.name)}</b><span>${formatMoney(product!.price)}</span><div class="quantity-control"><button data-action="quantity" data-id="${e(product!.id)}" data-delta="-1" aria-label="Diminuir">−</button><span>${line.quantity}</span><button data-action="quantity" data-id="${e(product!.id)}" data-delta="1" aria-label="Aumentar">+</button></div></div><button class="remove-button" data-action="remove" data-id="${e(product!.id)}" aria-label="Remover">×</button></div>`).join("")}</div>
-    <div class="cart-summary"><div><span>Subtotal</span><b>${formatMoney(subtotal)}</b></div><div><span>Frete (Promoção de Natal)</span><b>Grátis</b></div><p>Frete grátis para todo o Brasil.</p><button class="button button-primary full-button" data-action="checkout">Continuar para entrega <span>→</span></button><div class="secure-note">${state.paymentConfigured ? "✧ Pagamento seguro pelo PagBank Sandbox" : `✧ ${e(state.paymentConfigurationMessage || "Configure o acesso ao PagBank Sandbox.")}`}</div></div>` : `<div class="cart-empty"><span>♧</span><h3>Sua sacola está esperando magia</h3><p>Escolha seus favoritos para começar a preparar o Natal.</p><button class="button button-primary" data-action="close">Explorar a loja</button></div>`}`, "drawer");
+    <div class="cart-summary"><div><span>Subtotal</span><b>${formatMoney(subtotal)}</b></div><div><span>Frete (Promoção de Natal)</span><b>Grátis</b></div><p>Frete grátis para todo o Brasil.</p><button class="button button-primary full-button" data-action="checkout">Continuar para entrega <span>→</span></button><div class="secure-note">${state.paymentConfigured ? "✧ Pagamento seguro pelo Mercado Pago" : `✧ ${e(state.paymentConfigurationMessage || "Configure o acesso ao Mercado Pago.")}`}</div></div>` :  `<div class="cart-empty"><span>♧</span><h3>Sua sacola está esperando magia</h3><p>Escolha seus favoritos para começar a preparar o Natal.</p><button class="button button-primary" data-action="close">Explorar a loja</button></div>`}`, "drawer");
 }
 
 function openCheckout() {
@@ -308,15 +308,15 @@ function openCheckout() {
   closePanel();
   const subtotal = cartSubtotal();
   showPanel(`<div class="modal-heading"><div><span class="eyebrow dark">QUASE LÁ</span><h2>Finalizar pedido</h2></div><button class="close-button" data-action="close" aria-label="Fechar">×</button></div>
-    <div class="checkout-disclaimer">${state.paymentConfigured ? "Pague com <b>Pix dentro da Casa de Natal</b>. O QR Code será gerado pelo PagBank Sandbox para este pedido." : `O checkout está indisponível: ${e(state.paymentConfigurationMessage || "configure o acesso ao PagBank Sandbox.")} Nenhum pedido ou pagamento será criado.`} Aproveite o frete grátis de Natal!</div>
+    <div class="checkout-disclaimer">${state.paymentConfigured ? "Pague com <b>Pix dentro da Casa de Natal</b>. O QR Code será gerado pelo Mercado Pago para este pedido." : `O checkout está indisponível: ${e(state.paymentConfigurationMessage || "configure o acesso ao Mercado Pago.")} Nenhum pedido ou pagamento será criado.`} Aproveite o frete grátis de Natal!</div>
     <form id="checkout-form" class="checkout-form">
       <h3>Seus dados</h3><div class="form-grid"><label>Nome completo<input name="name" autocomplete="name" required maxlength="120"/></label><label>E-mail<input name="email" type="email" autocomplete="email" required maxlength="160"/></label><label>CPF ou CNPJ<input name="taxId" inputmode="numeric" autocomplete="off" required minlength="11" maxlength="14" pattern="\\d{11}|\\d{14}" placeholder="Somente números"/></label><label>Celular<input name="phone" type="tel" autocomplete="tel" maxlength="30" placeholder="(11) 99999-9999"/></label><label>CEP<input name="cep" inputmode="numeric" autocomplete="postal-code" maxlength="9" placeholder="00000-000" required/><small id="cep-status" class="field-hint">Digite seu CEP para preencher o endereço automaticamente.</small></label>
       <label class="span-two">Endereço<input name="street" autocomplete="street-address" required maxlength="120"/></label><label>Número<input name="number" required maxlength="20"/></label><label>Complemento<input name="complement" maxlength="80"/></label><label>Bairro<input name="district" required maxlength="100"/></label><label>Cidade<input name="city" autocomplete="address-level2" required maxlength="100"/></label><label>Estado (UF)<input name="state" autocomplete="address-level1" required minlength="2" maxlength="2"/></label></div>
       <div id="shipping-options" class="shipping-options">${shippingOptionsMarkup()}</div>
-      <h3>Pagamento seguro</h3><div class="payment-provider-note"><span>✦</span><p><b>Pix via PagBank</b><small>QR Code dinâmico e código copia e cola exclusivos para este pedido. O pagamento é confirmado após consulta segura ao PagBank.</small></p></div>
+      <h3>Pagamento seguro</h3><div class="payment-provider-note"><span>✦</span><p><b>Pix via Mercado Pago</b><small>QR Code dinâmico e código copia e cola exclusivos para este pedido. O pagamento é confirmado automaticamente pelo Mercado Pago.</small></p></div>
       <div class="coupon-box"><label for="coupon-code">Cupom de desconto</label><div><input id="coupon-code" value="${e(state.couponCode)}" placeholder="Digite seu cupom" autocomplete="off"/><button type="button" class="outline-button" data-action="apply-coupon">Aplicar</button></div><p id="coupon-message" class="field-hint">Use <b>NATAL2026</b> e ganhe 20% de desconto.</p></div>
       <div class="checkout-total"><span>Produtos</span><b>${formatMoney(subtotal)}</b><span id="discount-label">${state.couponCode ? `Cupom ${e(state.couponCode)}` : "Desconto"}</span><b id="checkout-discount">-${formatMoney(0)}</b><span>Frete (Promoção de Natal)</span><b id="checkout-shipping">Grátis</b><strong>Total estimado</strong><strong id="checkout-total">${formatMoney(subtotal)}</strong></div>
-      <details class="checkout-privacy"><summary>Como usamos seus dados</summary><p>Usamos nome, contato, endereço e itens do pedido para atendimento e entrega. O CPF/CNPJ é enviado ao PagBank para processar o pagamento Pix e não é armazenado pela loja. O CEP informado é consultado no serviço público ViaCEP. Dados de pagamento são processados pelo PagBank, sem armazenamento pela loja. Antes da operação comercial, a loja precisa definir seu canal de privacidade, prazos de retenção e política completa.</p></details>
+      <details class="checkout-privacy"><summary>Como usamos seus dados</summary><p>Usamos nome, contato, endereço e itens do pedido para atendimento e entrega. O CPF/CNPJ é enviado ao Mercado Pago para processar o pagamento Pix e não é armazenado pela loja. O CEP informado é consultado no serviço público ViaCEP. Dados de pagamento são processados pelo Mercado Pago, sem armazenamento pela loja. Antes da operação comercial, a loja precisa definir seu canal de privacidade, prazos de retenção e política completa.</p></details>
       <label class="privacy-ack"><input type="checkbox" name="privacyAcknowledged" value="true" required/><span>Li o aviso de privacidade e estou ciente do uso dos meus dados para processar este pedido.</span></label>
       <button class="button button-primary full-button" type="submit" ${state.paymentConfigured ? "" : "disabled"}>${state.paymentConfigured ? "Continuar para pagar" : "Configuração de teste pendente"} <span>→</span></button>
     </form>`);
@@ -407,7 +407,7 @@ function paymentStatusLabel(status = "pending") {
   return labels[status] || "Status desconhecido";
 }
 
-function showPixPayment(order: { id: string; total: number }, pix: { qrCode: string; qrCodeBase64: string; expiresAt: string }, provider = "pagbank") {
+function showPixPayment(order: { id: string; total: number }, pix: { qrCode: string; qrCodeBase64: string; expiresAt: string }) {
   const expiresAt = new Date(pix.expiresAt);
   showPanel(`<div class="modal-heading"><div><span class="eyebrow dark">PAGAMENTO PIX</span><h2>Finalize seu pedido</h2></div><button class="close-button" data-action="close" aria-label="Fechar">×</button></div>
     <div class="pix-payment">
@@ -417,14 +417,14 @@ function showPixPayment(order: { id: string; total: number }, pix: { qrCode: str
       <label class="pix-copy-label" for="pix-copy-code">Pix copia e cola</label>
       <textarea id="pix-copy-code" class="pix-copy-code" readonly>${e(pix.qrCode)}</textarea>
       <button class="outline-button pix-copy-button" data-action="pix-copy">Copiar código Pix</button>
-      <p class="pix-expiration">Válido até ${e(Number.isNaN(expiresAt.getTime()) ? `o vencimento informado pelo ${provider === "mercadopago" ? "Mercado Pago" : "PagBank"}` : expiresAt.toLocaleString("pt-BR"))}.</p>
+      <p class="pix-expiration">Válido até ${e(Number.isNaN(expiresAt.getTime()) ? `o vencimento informado pelo Mercado Pago` : expiresAt.toLocaleString("pt-BR"))}.</p>
       <p id="pix-payment-status" class="payment-status" role="status" aria-live="polite"><b>Aguardando pagamento.</b> Esta tela será atualizada automaticamente.</p>
     </div>
     <button class="button button-primary full-button" data-action="pix-check" data-order-id="${e(order.id)}">Verificar pagamento</button>`);
   pixPaymentPollTimer = window.setInterval(() => void refreshPixPayment(order.id), 5000);
 }
 
-async function showPixPaymentResult(orderId: string, paymentStatus: string, total: number, provider = "pagbank") {
+async function showPixPaymentResult(orderId: string, paymentStatus: string, total: number, provider = "mercadopago") {
   if (pixPaymentPollTimer !== undefined) window.clearInterval(pixPaymentPollTimer);
   pixPaymentPollTimer = undefined;
   const approved = paymentStatus === "approved";
@@ -433,7 +433,7 @@ async function showPixPaymentResult(orderId: string, paymentStatus: string, tota
     paymentStatus === "expired" ? "Cobrança Pix expirada" : paymentStatus === "cancelled" ? "Pagamento cancelado" :
       paymentStatus === "refunded" ? "Pagamento estornado" : paymentStatus === "charged_back" ? "Pagamento contestado" :
         "Pagamento em atualização";
-  const providerName = provider === "mercadopago" ? "Mercado Pago" : "PagBank";
+  const providerName = provider === "pagbank" ? "PagBank" : "Mercado Pago";
   const message = approved
     ? `O ${providerName} confirmou o pagamento. O pedido já pode ser preparado.`
     : paymentStatus === "rejected"
@@ -792,7 +792,7 @@ app.addEventListener("submit", async (event) => {
         state.shippingOptions = [];
         localStorage.removeItem("casa-cart");
         clearCheckoutAttempt();
-        showPixPayment(result.order, result.pix, result.order.provider);
+        showPixPayment(result.order, result.pix);
       } catch (error) {
         if (submitButton) submitButton.disabled = false;
         throw error;

@@ -152,34 +152,50 @@ async function receivePayment(pool, dataId = paymentId, requestId = `request-${d
   });
 }
 
-test("authenticated simulator notifications are acknowledged, but unknown payments are never approved", async (t) => {
+test("a transient provider 404 is retried and does not approve an unknown payment", async (t) => {
   const pool = new FakeWebhookPool();
   const store = createStore();
   const calls = [];
+  let clock = Date.now();
+  let lookups = 0;
   const receipt = await receivePayment(pool, "123456");
+  clock = Date.now() + 1;
   const worker = createMercadoPagoWebhookWorker({
     pool,
+    autoSchedule: false,
     fetchPayment: async () => {
-      const error = new Error("not found");
-      error.status = 404;
-      throw error;
+      lookups += 1;
+      if (lookups === 1) {
+        const error = new Error("not found");
+        error.status = 404;
+        throw error;
+      }
+      return confirmedPayment({ id: "123456" });
     },
-    applyPayment: (...args) => {
-      calls.push(args);
-      return applyProviderPayment(store, ...args, () => {});
+    applyPayment: (id, payment) => {
+      calls.push([id]);
+      return applyProviderPayment(store, id, payment, () => {});
     },
-    logger: { warn: (...args) => calls.push(args), error: (...args) => calls.push(args) }
+    logger: { warn: (...args) => calls.push(args), error: (...args) => calls.push(args) },
+    now: () => clock
   });
   t.after(() => worker.stop());
 
   assert.equal(receipt.status, 200);
   assert.deepEqual(receipt.body, { received: true });
   assert.equal(receipt.queued, true);
-  await worker.wake();
-  assert.equal((await pool.query("SELECT status FROM mercadopago_webhooks WHERE payment_id = $1", ["123456"])).rows[0].status, "ignored");
+  await worker.runBatch(1);
+  let job = (await pool.query("SELECT status FROM mercadopago_webhooks WHERE payment_id = $1", ["123456"])).rows[0];
+  assert.equal(job.status, "pending");
+  assert.equal(job.attempts, 1);
+  assert.equal(job.last_error, "payment_not_found");
   assert.equal(store.orders[0].paymentStatus, "pending");
-  assert.equal(calls.filter(([first]) => first === "123456").length, 0);
-  assert.ok(calls.some(([message]) => String(message).includes("not found")));
+  clock = job.next_attempt_at;
+  await worker.runBatch(1);
+  job = (await pool.query("SELECT status FROM mercadopago_webhooks WHERE payment_id = $1", ["123456"])).rows[0];
+  assert.equal(job.status, "completed");
+  assert.equal(store.orders[0].paymentStatus, "approved");
+  assert.equal(lookups, 2);
 });
 
 test("pending API status leaves the order pending", async (t) => {
@@ -198,7 +214,38 @@ test("pending API status leaves the order pending", async (t) => {
   assert.equal(persistCount, 1);
 });
 
-test("approved status is applied only after a signed webhook's API lookup resolves", async (t) => {
+test("webhook retries stop at the retry limit and enter dead letter", async (t) => {
+  const pool = new FakeWebhookPool();
+  let clock = 1000;
+  const errors = [];
+  const worker = createMercadoPagoWebhookWorker({
+    pool,
+    autoSchedule: false,
+    now: () => clock,
+    fetchPayment: async () => {
+      const error = new Error("not found");
+      error.status = 404;
+      throw error;
+    },
+    applyPayment: async () => null,
+    logger: { warn() {}, error: (...args) => errors.push(args) }
+  });
+  t.after(() => worker.stop());
+
+  await enqueueMercadoPagoWebhook(pool, paymentId, clock);
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    await worker.runBatch(1);
+    const job = pool.jobs.get(paymentId);
+    if (job.status === "dead_letter") break;
+    clock = job.next_attempt_at;
+  }
+  assert.equal(pool.jobs.get(paymentId).status, "dead_letter");
+  assert.equal(pool.jobs.get(paymentId).attempts, 6);
+  assert.equal(pool.jobs.get(paymentId).last_error, "payment_not_found");
+  assert.equal(errors.length, 1);
+});
+
+test("webhook received before local provider ID persistence links the payment by external reference", async (t) => {
   const pool = new FakeWebhookPool();
   const store = createStore();
   let fetchCount = 0;
@@ -229,6 +276,33 @@ test("approved status is applied only after a signed webhook's API lookup resolv
   assert.equal(store.orders[0].paymentStatus, "approved");
   assert.equal(store.orders[0].providerPaymentId, paymentId);
   assert.equal(persistCount, 1);
+});
+
+test("webhook is retried when its order is temporarily absent from local storage", async (t) => {
+  const pool = new FakeWebhookPool();
+  let clock = Date.now();
+  let applyCount = 0;
+  const worker = createMercadoPagoWebhookWorker({
+    pool,
+    autoSchedule: false,
+    now: () => clock,
+    fetchPayment: async () => confirmedPayment(),
+    applyPayment: async () => {
+      applyCount += 1;
+      return applyCount === 1 ? { kind: "order_not_found" } : { paymentStatus: "approved" };
+    },
+    logger: { warn() {}, error() {} }
+  });
+  t.after(() => worker.stop());
+
+  await enqueueMercadoPagoWebhook(pool, paymentId, clock);
+  await worker.runBatch(1);
+  assert.equal(pool.jobs.get(paymentId).status, "pending");
+  assert.equal(pool.jobs.get(paymentId).last_error, "order_not_found");
+  clock = pool.jobs.get(paymentId).next_attempt_at;
+  await worker.runBatch(1);
+  assert.equal(pool.jobs.get(paymentId).status, "completed");
+  assert.equal(applyCount, 2);
 });
 
 test("rejected API status never approves the order", async (t) => {
@@ -364,6 +438,7 @@ test("temporary API failures are durably retried after a worker restart", async 
   clock = pending.next_attempt_at;
   await worker.wake();
   assert.equal(store.orders[0].paymentStatus, "approved");
+  assert.equal(store.orders[0].providerPaymentId, paymentId);
   assert.equal(persistCount, 1);
   assert.equal(fetchCount, 2);
   const completed = (await pool.query("SELECT status, attempts FROM mercadopago_webhooks WHERE payment_id = $1", [paymentId])).rows[0];
@@ -391,8 +466,9 @@ test("serverless Mercado Pago batches stop at their configured bound without sch
   t.after(() => worker.stop());
 
   assert.equal(await worker.runBatch(2), 2);
-  assert.equal([...pool.jobs.values()].filter((job) => job.status === "ignored").length, 2);
-  assert.equal([...pool.jobs.values()].filter((job) => job.status === "pending").length, 3);
+  assert.equal([...pool.jobs.values()].filter((job) => job.status === "pending").length, 5);
+  assert.equal([...pool.jobs.values()].filter((job) => job.status === "ignored").length, 0);
+  assert.equal([...pool.jobs.values()].filter((job) => job.attempts === 1).length, 2);
 });
 
 test("Mercado Pago heartbeat renews a lease during a slow provider lookup", async (t) => {

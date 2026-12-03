@@ -18,8 +18,11 @@ export function createPostgresPool(env = process.env) {
   if (!["postgres:", "postgresql:"].includes(url.protocol) || !url.hostname) {
     throw new Error("DATABASE_URL must be a PostgreSQL connection URL.");
   }
+  const isNeon = url.hostname.endsWith(".neon.tech");
+  if (isNeon) url.searchParams.set("sslmode", "verify-full");
   const pool = new Pool({
-    connectionString,
+    connectionString: isNeon ? url.toString() : connectionString,
+    ...(isNeon ? { ssl: { rejectUnauthorized: true } } : {}),
     max: 1,
     connectionTimeoutMillis: 5000,
     idleTimeoutMillis: 30000,

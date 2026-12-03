@@ -1,14 +1,23 @@
-import { applyPagBankOrder as applyPagBankOrderState } from "./pagbank-state.mjs";
 import { applyProviderPayment } from "./payment-state.mjs";
 
-export const REQUIRED_RUNTIME_MIGRATION = "005_serverless_admin_auth";
+export const REQUIRED_RUNTIME_MIGRATION = "006_payment_recovery_and_rate_limits";
+const requiredRuntimeMigrations = [
+  "001_initial_schema",
+  "002_payment_provider_and_import_tracking",
+  "003_runtime_postgres_webhooks",
+  "004_pagbank_reconciliation",
+  "005_serverless_admin_auth",
+  REQUIRED_RUNTIME_MIGRATION
+];
 
 const orderColumns = `
   id, created_at, status, customer_json, address_json, items_json,
   subtotal, shipping, total, payment, payment_pending, tracking_code,
   privacy_acknowledged, discount, coupon_code, payment_status,
   payment_preference_id, provider_payment_id, payment_qr_code,
-  payment_qr_code_base64, payment_expires_at, stock_released, payment_provider
+  payment_qr_code_base64, payment_expires_at, stock_released, payment_provider,
+  payment_creation_fingerprint, payment_creation_status, payment_creation_attempts,
+  payment_reconcile_attempts, payment_reconcile_next_at
 `;
 
 function mapProduct(row) {
@@ -52,7 +61,14 @@ function mapOrder(row) {
     paymentQrCodeBase64: row.payment_qr_code_base64,
     paymentExpiresAt: row.payment_expires_at == null ? null : new Date(row.payment_expires_at).toISOString(),
     stockReleased: row.stock_released,
-    paymentProvider: row.payment_provider
+    paymentProvider: row.payment_provider,
+    paymentCreationFingerprint: row.payment_creation_fingerprint,
+    paymentCreationStatus: row.payment_creation_status,
+    paymentCreationAttempts: Number(row.payment_creation_attempts || 0),
+    paymentReconcileAttempts: Number(row.payment_reconcile_attempts || 0),
+    paymentReconcileNextAt: row.payment_reconcile_next_at == null
+      ? null
+      : new Date(row.payment_reconcile_next_at).toISOString()
   };
 }
 
@@ -86,17 +102,13 @@ async function transaction(pool, operation) {
   }
 }
 
-async function findOrder(executor, orderId, forUpdate = false, includePagBankRequest = false) {
+async function findOrder(executor, orderId, forUpdate = false) {
   const result = await executor.query(
-    `SELECT ${orderColumns}${includePagBankRequest ? ", pagbank_request_payload" : ""}
-     FROM orders WHERE id = $1${forUpdate ? " FOR UPDATE" : ""}`,
+    `SELECT ${orderColumns} FROM orders WHERE id = $1${forUpdate ? " FOR UPDATE" : ""}`,
     [orderId]
   );
   if (!result.rows[0]) return null;
-  return {
-    ...mapOrder(result.rows[0]),
-    ...(includePagBankRequest ? { encryptedCheckoutPayload: result.rows[0].pagbank_request_payload } : {})
-  };
+  return mapOrder(result.rows[0]);
 }
 
 async function loadOrderItems(executor, orderId) {
@@ -160,7 +172,7 @@ function matchesCheckout(existing, proposed) {
     Math.round(existing.shipping * 100) !== Math.round(proposed.shipping * 100) ||
     Math.round(existing.discount * 100) !== Math.round(proposed.discount * 100) ||
     existing.couponCode !== proposed.couponCode ||
-    existing.paymentProvider !== "pagbank"
+    (existing.paymentProvider || "legacy") !== (proposed.paymentProvider || "mercadopago")
   ) return false;
   const savedItems = Array.isArray(existing.items) ? existing.items : [];
   return savedItems.length === proposed.items.length &&
@@ -176,7 +188,6 @@ async function useExistingCheckout(client, existing, proposed) {
   return {
     kind: "existing",
     order: existing,
-    encryptedPayload: existing.encryptedCheckoutPayload,
     needsPayment: existing.paymentStatus === "pending" &&
       (!existing.providerPaymentId || !existing.paymentQrCode || !existing.paymentQrCodeBase64)
   };
@@ -220,74 +231,15 @@ async function applyMercadoPagoPaymentOnClient(client, paymentId, providerPaymen
   return result;
 }
 
-async function applyPagBankOrderOnClient(client, providerOrder) {
-  const orderId = String(providerOrder.reference_id || "");
-  const current = await findOrder(client, orderId, true);
-  if (!current) return null;
-  const duplicate = await client.query(
-    `SELECT id FROM orders
-     WHERE payment_provider = 'pagbank' AND provider_payment_id = $1 AND id <> $2`,
-    [String(providerOrder.id || ""), current.id]
-  );
-  if (duplicate.rowCount) return null;
-  const charge = Array.isArray(providerOrder.charges)
-    ? providerOrder.charges.find((item) => item?.payment_method?.type === "PIX")
-    : null;
-  if (current.paymentProvider === "pagbank" &&
-      current.providerPaymentId === String(providerOrder.id || "") &&
-      charge?.amount?.currency === "BRL" &&
-      Number(charge.amount.value) === Math.round(current.total * 100)) {
-    await client.query(
-      `UPDATE orders
-       SET pagbank_provider_status = $2
-       WHERE id = $1 AND payment_provider = 'pagbank' AND provider_payment_id = $3`,
-      [current.id, String(charge.status || "").trim().toUpperCase(), String(providerOrder.id)]
-    );
-  }
-
-  const store = { products: [], orders: [{ ...current }] };
-  const result = applyPagBankOrderState(store, providerOrder, () => {});
-  if (!result) return null;
-  const updated = store.orders[0];
-  if (
-    current.paymentStatus === updated.paymentStatus &&
-    current.status === updated.status &&
-    current.stockReleased === updated.stockReleased
-  ) {
-    await client.query(
-      `UPDATE orders
-       SET pagbank_reconcile_next_at = CASE
-         WHEN payment_status IN ('approved', 'rejected', 'cancelled', 'canceled', 'expired', 'refunded', 'charged_back')
-         THEN NULL ELSE NOW() + INTERVAL '5 minutes' END
-       WHERE id = $1 AND payment_provider = 'pagbank'`,
-      [current.id]
-    );
-    return result;
-  }
-
-  if (!current.stockReleased && updated.stockReleased) {
-    const stock = await adjustOrderStock(client, current.id, 1);
-    if (!stock.ok) throw new Error(stock.error);
-  }
-  await client.query(
-    `UPDATE orders
-     SET payment_status = $2, status = $3, stock_released = $4,
-         pagbank_reconcile_next_at = CASE
-           WHEN $2 IN ('approved', 'rejected', 'cancelled', 'canceled', 'expired', 'refunded', 'charged_back')
-           THEN NULL ELSE NOW() + INTERVAL '5 minutes' END
-     WHERE id = $1`,
-    [current.id, updated.paymentStatus, updated.status, updated.stockReleased]
-  );
-  return result;
-}
-
 export async function assertRuntimeDatabase(pool) {
   const migrations = await pool.query(
-    "SELECT version FROM schema_migrations WHERE version = $1",
-    [REQUIRED_RUNTIME_MIGRATION]
+    "SELECT version FROM schema_migrations WHERE version = ANY($1::text[])",
+    [requiredRuntimeMigrations]
   );
-  if (!migrations.rowCount) {
-    throw new Error(`PostgreSQL schema is not ready. Run npm run db:migrate -- --apply (missing ${REQUIRED_RUNTIME_MIGRATION}).`);
+  const applied = new Set(migrations.rows.map((row) => row.version));
+  const missing = requiredRuntimeMigrations.filter((version) => !applied.has(version));
+  if (missing.length) {
+    throw new Error(`PostgreSQL schema is not ready. Run npm run db:migrate -- --apply (missing ${missing.join(", ")}).`);
   }
   const products = await pool.query("SELECT COUNT(*)::int AS count FROM products");
   if (products.rows[0]?.count === 0) {
@@ -484,11 +436,14 @@ export async function upsertProduct(pool, product) {
   return mapProduct(result.rows[0]);
 }
 
-export async function reserveCheckout(pool, order, pagBankRequest = null) {
+export async function reserveCheckout(pool, order) {
+  if (order.paymentProvider !== "mercadopago") {
+    throw new Error("New checkouts must use Mercado Pago PIX.");
+  }
   try {
     return await transaction(pool, async (client) => {
       await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [order.id]);
-      const existing = await findOrder(client, order.id, true, true);
+      const existing = await findOrder(client, order.id, true);
       if (existing) {
         const result = await useExistingCheckout(client, existing, order);
         if (result.kind === "conflict") throw new CheckoutConflictError(result);
@@ -527,12 +482,10 @@ export async function reserveCheckout(pool, order, pagBankRequest = null) {
            privacy_acknowledged, discount, coupon_code, payment_status,
            payment_preference_id, provider_payment_id, payment_qr_code,
            payment_qr_code_base64, payment_expires_at, stock_released, payment_provider,
-           payment_idempotency_key, pagbank_request_payload, pagbank_creation_status,
-           stock_reservation_expires_at, pagbank_reconcile_next_at)
+           payment_idempotency_key, payment_creation_status, payment_reconcile_next_at)
          VALUES
           ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7, $8, $9, $10,
-           $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, 'pagbank',
-           $23, $24::jsonb, $25, $26, $27)`,
+           $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, 'prepared', $25)`,
         [
           order.id, order.createdAt, order.status, JSON.stringify(order.customer),
           JSON.stringify(order.address), JSON.stringify(order.items), order.subtotal,
@@ -541,11 +494,9 @@ export async function reserveCheckout(pool, order, pagBankRequest = null) {
           order.paymentStatus, order.paymentPreferenceId, order.providerPaymentId,
           order.paymentQrCode, order.paymentQrCodeBase64, order.paymentExpiresAt,
           order.stockReleased,
-          pagBankRequest?.idempotencyKey ?? null,
-          pagBankRequest ? JSON.stringify(pagBankRequest.encryptedPayload) : null,
-          pagBankRequest ? "prepared" : null,
-          pagBankRequest?.reservationExpiresAt ?? null,
-          pagBankRequest?.nextAttemptAt ?? null
+          order.paymentProvider || "mercadopago",
+          order.id,
+          new Date(order.createdAt)
         ]
       );
       for (const [lineNumber, item] of order.items.entries()) {
@@ -558,7 +509,7 @@ export async function reserveCheckout(pool, order, pagBankRequest = null) {
       return { kind: "created", needsPayment: true, order: mapOrder({
         ...order,
         created_at: order.createdAt,
-        payment_provider: "pagbank",
+        payment_provider: order.paymentProvider || "mercadopago",
         payment_pending: order.paymentPendingConfiguration,
         customer_json: order.customer,
         address_json: order.address,
@@ -572,7 +523,12 @@ export async function reserveCheckout(pool, order, pagBankRequest = null) {
         payment_qr_code: order.paymentQrCode,
         payment_qr_code_base64: order.paymentQrCodeBase64,
         payment_expires_at: order.paymentExpiresAt,
-        stock_released: order.stockReleased
+        stock_released: order.stockReleased,
+        payment_creation_fingerprint: null,
+        payment_creation_status: "prepared",
+        payment_creation_attempts: 0,
+        payment_reconcile_attempts: 0,
+        payment_reconcile_next_at: order.createdAt
       }) };
     });
   } catch (error) {
@@ -581,222 +537,171 @@ export async function reserveCheckout(pool, order, pagBankRequest = null) {
   }
 }
 
-export async function persistPagBankRequest(pool, orderId, {
-  idempotencyKey,
-  encryptedPayload,
-  expirationDate
-}) {
+export async function saveMercadoPagoPayment(pool, orderId, payment) {
   return transaction(pool, async (client) => {
-    const result = await client.query(
-      `SELECT payment_provider, payment_status, stock_released,
-              payment_idempotency_key, pagbank_request_payload, provider_payment_id,
-              payment_expires_at, stock_reservation_expires_at
-       FROM orders WHERE id = $1 FOR UPDATE`,
-      [orderId]
-    );
-    const row = result.rows[0];
-    if (!row || row.payment_provider !== "pagbank" || row.payment_status !== "pending" || row.stock_released) {
-      return { kind: "conflict" };
-    }
-    if (row.pagbank_request_payload) {
-      if (row.payment_idempotency_key !== idempotencyKey) return { kind: "conflict" };
-      return {
-        kind: "existing",
-        idempotencyKey: row.payment_idempotency_key,
-        encryptedPayload: row.pagbank_request_payload,
-        providerPaymentId: row.provider_payment_id,
-        expirationDate: row.payment_expires_at?.toISOString?.() || row.payment_expires_at,
-        reservationExpiresAt: row.stock_reservation_expires_at?.toISOString?.() || row.stock_reservation_expires_at
-      };
-    }
-    await client.query(
-      `UPDATE orders
-       SET payment_idempotency_key = $2,
-           pagbank_request_payload = $3::jsonb,
-           payment_expires_at = $4,
-           stock_reservation_expires_at = $4,
-           pagbank_creation_status = 'prepared',
-           pagbank_reconcile_next_at = NOW() + INTERVAL '1 minute'
-       WHERE id = $1`,
-      [orderId, idempotencyKey, JSON.stringify(encryptedPayload), expirationDate]
-    );
-    return {
-      kind: "created",
-      idempotencyKey,
-      encryptedPayload,
-      providerPaymentId: null,
-      expirationDate,
-      reservationExpiresAt: expirationDate
-    };
-  });
-}
-
-export async function claimPagBankCheckout(pool, orderId, now, leaseUntil) {
-  const result = await pool.query(
-    `UPDATE orders
-     SET pagbank_reconcile_lease_until = $3,
-         pagbank_reconcile_attempts = pagbank_reconcile_attempts + 1
-     WHERE id = $1 AND payment_provider = 'pagbank'
-       AND payment_status = 'pending' AND stock_released = FALSE
-       AND payment_idempotency_key IS NOT NULL AND pagbank_request_payload IS NOT NULL
-       AND (provider_payment_id IS NOT NULL OR pagbank_creation_status = 'prepared'
-            OR pagbank_reconcile_next_at <= $2)
-       AND (pagbank_reconcile_lease_until IS NULL OR pagbank_reconcile_lease_until <= $2)
-     RETURNING pagbank_reconcile_attempts`,
-    [orderId, now, leaseUntil]
-  );
-  return result.rows[0]?.pagbank_reconcile_attempts ?? null;
-}
-
-export async function renewPagBankReconciliation(pool, orderId, leaseAttempt, now, leaseUntil) {
-  const result = await pool.query(
-    `UPDATE orders
-     SET pagbank_reconcile_lease_until = $4
-     WHERE id = $1 AND pagbank_reconcile_attempts = $2
-       AND pagbank_reconcile_lease_until > $3
-       AND payment_provider = 'pagbank' AND payment_status IN ('pending', 'authorized', 'in_process', 'in_mediation')
-     RETURNING id`,
-    [orderId, leaseAttempt, now, leaseUntil]
-  );
-  return result.rowCount === 1;
-}
-
-export async function markPagBankAttemptIndeterminate(pool, orderId, retryAt, {
-  countAttempt = true,
-  leaseAttempt = null
-} = {}) {
-  const leaseCondition = leaseAttempt == null
-    ? ""
-    : "AND pagbank_reconcile_attempts = $4 AND pagbank_reconcile_lease_until > NOW()";
-  const values = [orderId, retryAt, countAttempt ? 1 : 0];
-  if (leaseAttempt != null) values.push(leaseAttempt);
-  const result = await pool.query(
-    `UPDATE orders
-     SET pagbank_creation_status = 'indeterminate',
-         pagbank_reconcile_next_at = $2,
-         pagbank_reconcile_lease_until = NULL,
-         pagbank_reconcile_attempts = pagbank_reconcile_attempts + $3
-     WHERE id = $1 AND payment_provider = 'pagbank' AND payment_status = 'pending'
-       ${leaseCondition}
-     RETURNING id`,
-    values
-  );
-  return result.rowCount === 1;
-}
-
-export async function claimPagBankReconciliation(pool, now, leaseUntil) {
-  const result = await pool.query(`
-    WITH candidate AS (
-      SELECT id
-      FROM orders
-      WHERE payment_provider = 'pagbank'
-        AND payment_status IN ('pending', 'authorized', 'in_process', 'in_mediation')
-        AND stock_released = FALSE
-        AND payment_idempotency_key IS NOT NULL
-        AND pagbank_request_payload IS NOT NULL
-        AND pagbank_reconcile_next_at <= $1
-        AND (pagbank_reconcile_lease_until IS NULL OR pagbank_reconcile_lease_until <= $1)
-      ORDER BY pagbank_reconcile_next_at, created_at
-      LIMIT 1
-      FOR UPDATE SKIP LOCKED
-    )
-    UPDATE orders AS order_row
-    SET pagbank_reconcile_lease_until = $2,
-        pagbank_reconcile_attempts = order_row.pagbank_reconcile_attempts + 1
-    FROM candidate
-    WHERE order_row.id = candidate.id
-    RETURNING order_row.id, order_row.provider_payment_id,
-              order_row.payment_idempotency_key, order_row.pagbank_request_payload,
-              order_row.payment_expires_at, order_row.pagbank_reconcile_attempts,
-              order_row.total, order_row.payment_status
-  `, [now, leaseUntil]);
-  const row = result.rows[0];
-  if (!row) return null;
-  return {
-    orderId: row.id,
-    providerPaymentId: row.provider_payment_id,
-    idempotencyKey: row.payment_idempotency_key,
-    encryptedPayload: row.pagbank_request_payload,
-    expirationDate: row.payment_expires_at?.toISOString?.() || row.payment_expires_at,
-    attempts: row.pagbank_reconcile_attempts,
-    total: Number(row.total),
-    paymentStatus: row.payment_status
-  };
-}
-
-export async function finishPagBankReconciliation(pool, orderId, nextAttemptAt, { leaseAttempt = null } = {}) {
-  const leaseCondition = leaseAttempt == null
-    ? ""
-    : "AND pagbank_reconcile_attempts = $3 AND pagbank_reconcile_lease_until > NOW()";
-  const values = leaseAttempt == null
-    ? [orderId, nextAttemptAt]
-    : [orderId, nextAttemptAt, leaseAttempt];
-  const result = await pool.query(
-    `UPDATE orders
-     SET pagbank_reconcile_lease_until = NULL,
-         pagbank_reconcile_next_at = $2
-     WHERE id = $1 AND payment_provider = 'pagbank'
-       ${leaseCondition}
-     RETURNING id`,
-    values
-  );
-  return result.rowCount === 1;
-}
-
-async function lockPagBankLease(client, orderId, leaseAttempt) {
-  const lease = await client.query(
-    `SELECT id
-     FROM orders
-     WHERE id = $1 AND payment_provider = 'pagbank'
-       AND pagbank_reconcile_attempts = $2 AND pagbank_reconcile_lease_until > NOW()
-     FOR UPDATE`,
-    [orderId, leaseAttempt]
-  );
-  return lease.rowCount === 1;
-}
-
-export async function savePagBankPayment(pool, orderId, pix, { leaseAttempt = null } = {}) {
-  return transaction(pool, async (client) => {
-    if (leaseAttempt != null && !await lockPagBankLease(client, orderId, leaseAttempt)) return false;
     const order = await findOrder(client, orderId, true);
-    if (!order || order.paymentProvider !== "pagbank" ||
-        (order.providerPaymentId && order.providerPaymentId !== pix.id)) return false;
-    const leaseCondition = leaseAttempt == null
-      ? ""
-      : "AND pagbank_reconcile_attempts = $6 AND pagbank_reconcile_lease_until > NOW()";
-    const values = [orderId, pix.id, pix.providerStatus, pix.qrCode, pix.qrCodeBase64];
-    if (leaseAttempt != null) values.push(leaseAttempt);
+    if (!order || order.paymentProvider !== "mercadopago" ||
+        (order.providerPaymentId && order.providerPaymentId !== payment.id)) return false;
     const result = await client.query(
       `UPDATE orders
        SET provider_payment_id = $2,
-           payment_qr_code = COALESCE($4, payment_qr_code),
-           payment_qr_code_base64 = COALESCE($5, payment_qr_code_base64),
-           pagbank_provider_status = $3,
-           pagbank_creation_status = 'created',
-           pagbank_reconcile_next_at = NOW() + INTERVAL '5 minutes'
-       WHERE id = $1 AND payment_provider = 'pagbank'
-           AND (provider_payment_id IS NULL OR provider_payment_id = $2)
-           ${leaseCondition}`,
-      values
+           payment_qr_code = COALESCE($3, payment_qr_code),
+           payment_qr_code_base64 = COALESCE($4, payment_qr_code_base64),
+           payment_expires_at = COALESCE($5, payment_expires_at),
+           payment_idempotency_key = COALESCE(payment_idempotency_key, $2),
+           payment_creation_status = 'created',
+           payment_reconcile_next_at = NOW() + INTERVAL '5 minutes'
+       WHERE id = $1 AND payment_provider = 'mercadopago'
+         AND (provider_payment_id IS NULL OR provider_payment_id = $2)`,
+      [orderId, payment.id, payment.qrCode || null, payment.qrCodeBase64 || null, payment.expiresAt || null]
     );
     return result.rowCount === 1;
   });
 }
 
-export async function savePagBankQrImage(pool, orderId, qrCodeBase64, { leaseAttempt = null } = {}) {
-  const leaseCondition = leaseAttempt == null
-    ? ""
-    : "AND pagbank_reconcile_attempts = $3 AND pagbank_reconcile_lease_until > NOW()";
-  const values = [orderId, qrCodeBase64];
-  if (leaseAttempt != null) values.push(leaseAttempt);
+export async function prepareMercadoPagoPaymentAttempt(pool, orderId, fingerprint, expirationDate) {
+  return transaction(pool, async (client) => {
+    const order = await findOrder(client, orderId, true);
+    if (!order || order.paymentProvider !== "mercadopago") return { kind: "not_found" };
+    if (order.providerPaymentId) return { kind: "existing", order };
+    if (order.paymentCreationFingerprint && order.paymentCreationFingerprint !== fingerprint) {
+      return { kind: "conflict" };
+    }
+    await client.query(
+      `UPDATE orders
+       SET payment_creation_fingerprint = COALESCE(payment_creation_fingerprint, $2),
+           payment_creation_status = 'prepared',
+           payment_creation_attempts = payment_creation_attempts + 1,
+           payment_idempotency_key = COALESCE(payment_idempotency_key, id),
+           payment_expires_at = COALESCE(payment_expires_at, $3),
+           payment_reconcile_next_at = NOW() + INTERVAL '1 minute'
+       WHERE id = $1 AND provider_payment_id IS NULL`,
+      [orderId, fingerprint, expirationDate]
+    );
+    return { kind: "prepared", order: await findOrder(client, orderId) };
+  });
+}
+
+export async function ensureMercadoPagoPaymentExpiration(pool, orderId, proposedExpiration) {
   const result = await pool.query(
     `UPDATE orders
-     SET payment_qr_code_base64 = $2
-     WHERE id = $1 AND payment_provider = 'pagbank' AND provider_payment_id IS NOT NULL
-       ${leaseCondition}`,
-    values
+     SET payment_expires_at = COALESCE(payment_expires_at, $2)
+     WHERE id = $1 AND payment_provider = 'mercadopago'
+     RETURNING payment_expires_at`,
+    [orderId, proposedExpiration]
   );
-  return result.rowCount === 1;
+  return result.rows[0]?.payment_expires_at == null
+    ? null
+    : new Date(result.rows[0].payment_expires_at).toISOString();
+}
+
+export async function markMercadoPagoPaymentAttemptIndeterminate(pool, orderId) {
+  await pool.query(
+    `UPDATE orders
+     SET payment_creation_status = 'indeterminate',
+         payment_reconcile_next_at = NOW() + INTERVAL '1 minute'
+     WHERE id = $1 AND payment_provider = 'mercadopago'
+       AND provider_payment_id IS NULL AND payment_creation_status = 'prepared'`,
+    [orderId]
+  );
+}
+
+export async function listMercadoPagoOrdersForRecovery(pool, now = new Date(), limit = 3) {
+  const boundedLimit = Math.min(Math.max(Math.trunc(Number(limit) || 3), 1), 10);
+  const result = await pool.query(
+    `SELECT ${orderColumns}
+     FROM orders
+     WHERE payment_provider = 'mercadopago'
+       AND payment_status IN ('pending', 'authorized', 'in_process', 'in_mediation')
+       AND payment_creation_status <> 'not_started'
+       AND stock_released = FALSE
+       AND payment_reconcile_next_at <= $1
+     ORDER BY payment_reconcile_next_at, created_at
+     LIMIT $2`,
+    [now, boundedLimit]
+  );
+  return result.rows.map(mapOrder);
+}
+
+export async function scheduleMercadoPagoRecovery(pool, orderId, nextAttemptAt) {
+  await pool.query(
+    `UPDATE orders
+     SET payment_reconcile_attempts = payment_reconcile_attempts + 1,
+         payment_reconcile_next_at = $2
+     WHERE id = $1 AND payment_provider = 'mercadopago'
+       AND payment_status IN ('pending', 'authorized', 'in_process', 'in_mediation')
+       AND stock_released = FALSE`,
+    [orderId, nextAttemptAt]
+  );
+}
+
+export async function expireUnlinkedMercadoPagoOrder(pool, orderId, now = new Date(), graceMs = 15 * 60 * 1000) {
+  return transaction(pool, async (client) => {
+    const order = await findOrder(client, orderId, true);
+    if (!order || order.paymentProvider !== "mercadopago" || order.providerPaymentId ||
+        order.paymentStatus !== "pending" || order.stockReleased || !order.paymentExpiresAt ||
+        Date.parse(order.paymentExpiresAt) > now.getTime() - graceMs ||
+        order.paymentReconcileAttempts < 2) return false;
+    const stock = await adjustOrderStock(client, order.id, 1);
+    if (!stock.ok) throw new Error(stock.error);
+    const updated = await client.query(
+      `UPDATE orders
+       SET payment_status = 'expired', status = 'Cancelado', stock_released = TRUE
+       WHERE id = $1 AND payment_provider = 'mercadopago'
+         AND provider_payment_id IS NULL AND payment_status = 'pending'
+         AND stock_released = FALSE`,
+      [order.id]
+    );
+    return updated.rowCount === 1;
+  });
+}
+
+export async function consumePublicApiRateLimit(pool, bucketKey, now, windowMs, maxRequests) {
+  const result = await pool.query(
+    `INSERT INTO public_api_rate_limits (bucket_key, window_started_at, request_count, updated_at)
+     VALUES ($1, $2, 1, $2)
+     ON CONFLICT (bucket_key) DO UPDATE SET
+       window_started_at = CASE
+         WHEN public_api_rate_limits.window_started_at <= EXCLUDED.window_started_at
+           - ($3 * INTERVAL '1 millisecond')
+         THEN EXCLUDED.window_started_at
+         ELSE public_api_rate_limits.window_started_at
+       END,
+       request_count = CASE
+         WHEN public_api_rate_limits.window_started_at <= EXCLUDED.window_started_at
+           - ($3 * INTERVAL '1 millisecond')
+         THEN 1
+         ELSE public_api_rate_limits.request_count + 1
+       END,
+       updated_at = EXCLUDED.updated_at
+     RETURNING request_count, window_started_at`,
+    [bucketKey, new Date(now), windowMs]
+  );
+  const row = result.rows[0];
+  const count = Number(row.request_count);
+  const retryAt = new Date(row.window_started_at).getTime() + windowMs;
+  return {
+    allowed: count <= maxRequests,
+    retryAfterSeconds: Math.max(1, Math.ceil((retryAt - now) / 1000))
+  };
+}
+
+export async function cleanupExpiredPublicApiRateLimits(pool, now = new Date(), batchSize = 100) {
+  const limit = Math.min(Math.max(Math.trunc(Number(batchSize) || 100), 1), 1000);
+  const result = await pool.query(`
+    WITH expired AS (
+      SELECT ctid
+      FROM public_api_rate_limits
+      WHERE updated_at <= $1::timestamptz - INTERVAL '1 day'
+      ORDER BY updated_at
+      LIMIT $2
+      FOR UPDATE SKIP LOCKED
+    )
+    DELETE FROM public_api_rate_limits AS rate_limit
+    USING expired
+    WHERE rate_limit.ctid = expired.ctid
+  `, [now, limit]);
+  return result.rowCount || 0;
 }
 
 export async function applyMercadoPagoPayment(pool, paymentId, providerPayment) {
@@ -814,6 +719,11 @@ export async function applyMercadoPagoWebhookPayment(pool, paymentId, providerPa
       [paymentId, leaseAttempt, now]
     );
     if (!lease.rowCount) return { kind: "lease_lost" };
+
+    const externalReference = String(providerPayment.external_reference || "");
+    if (!await findOrder(client, externalReference, true)) {
+      return { kind: "order_not_found" };
+    }
 
     const result = await applyMercadoPagoPaymentOnClient(client, paymentId, providerPayment);
     if (!result) {
@@ -836,56 +746,14 @@ export async function applyMercadoPagoWebhookPayment(pool, paymentId, providerPa
   });
 }
 
-export async function applyPagBankOrder(pool, providerOrder, { leaseAttempt = null } = {}) {
-  return transaction(pool, async (client) => {
-    const orderId = String(providerOrder.reference_id || "");
-    if (leaseAttempt != null && !await lockPagBankLease(client, orderId, leaseAttempt)) return null;
-    return applyPagBankOrderOnClient(client, providerOrder);
-  });
-}
-
-export async function recordPagBankWebhook(pool, {
-  notificationHash,
-  notifiedOrderId,
-  providerOrder
-}) {
-  return transaction(pool, async (client) => {
-    const inserted = await client.query(
-      `INSERT INTO pagbank_webhooks (notification_sha256, provider_order_id, status)
-       VALUES ($1, $2, 'received')
-       ON CONFLICT (notification_sha256) DO NOTHING
-       RETURNING notification_sha256`,
-      [notificationHash, notifiedOrderId]
-    );
-    if (!inserted.rowCount) {
-      const result = String(providerOrder.id || "") === notifiedOrderId
-        ? await applyPagBankOrderOnClient(client, providerOrder)
-        : null;
-      return { duplicate: true, received: true, result };
-    }
-
-    let status = "ignored";
-    let result = null;
-    if (String(providerOrder.id || "") === notifiedOrderId) {
-      result = await applyPagBankOrderOnClient(client, providerOrder);
-      if (result) status = "processed";
-    }
-    await client.query(
-      `UPDATE pagbank_webhooks
-       SET status = $2, processed_at = NOW()
-       WHERE notification_sha256 = $1`,
-      [notificationHash, status]
-    );
-    return { duplicate: false, received: true, result };
-  });
-}
-
 export async function updateOrderStatus(pool, orderId, status, trackingCode) {
   return transaction(pool, async (client) => {
     const order = await findOrder(client, orderId, true);
     if (!order) return { error: { status: 404, message: "Pedido não encontrado." } };
 
-    const providerName = order.paymentProvider === "pagbank" ? "PagBank" : "Mercado Pago";
+    const providerName = order.paymentProvider === "pagbank" || /pagbank/i.test(order.payment)
+      ? "PagBank"
+      : "Mercado Pago";
     if (["Em separação", "Enviado", "Entregue"].includes(status) && order.paymentStatus !== "approved") {
       return { error: { status: 409, message: `O pagamento precisa ser aprovado pelo ${providerName} antes de preparar o pedido.` } };
     }

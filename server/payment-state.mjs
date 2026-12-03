@@ -1,9 +1,12 @@
-import { isPixPayment, isSupportedPayment } from "./mercadopago.mjs";
+import { isPixPayment } from "./mercadopago.mjs";
 
 export function getOrderPaymentProvider(order) {
-  if (["mercadopago", "pagbank", "legacy"].includes(order?.paymentProvider)) return order.paymentProvider;
+  if (order?.paymentProvider === "mercadopago" || order?.paymentProvider === "pagbank") {
+    return order.paymentProvider;
+  }
   const payment = String(order?.payment || "");
   if (/pagbank/i.test(payment)) return "pagbank";
+  if (order?.paymentProvider === "legacy") return "legacy";
   if (/mercado\s*pago/i.test(payment) || order?.paymentPreferenceId || order?.providerPaymentId) return "mercadopago";
   return "legacy";
 }
@@ -14,12 +17,7 @@ export function applyProviderPayment(store, paymentId, providerPayment, persistS
   if (!order || getOrderPaymentProvider(order) === "pagbank" || String(providerPayment.id) !== paymentId) return null;
   if (order.providerPaymentId && order.providerPaymentId !== paymentId) return null;
   if (store.orders.some((candidate) => candidate.id !== order.id && candidate.providerPaymentId === paymentId)) return null;
-  if (order.paymentPreferenceId) {
-    if (!isSupportedPayment(providerPayment) ||
-      String(providerPayment.preference_id || "") !== String(order.paymentPreferenceId)) return null;
-  } else if (!isPixPayment(providerPayment)) {
-    return null;
-  }
+  if (!isPixPayment(providerPayment)) return null;
   if (providerPayment.currency_id !== "BRL" || Math.round(Number(providerPayment.transaction_amount) * 100) !== Math.round(order.total * 100)) return null;
 
   const providerStatus = String(providerPayment.status || "");
@@ -41,7 +39,7 @@ export function applyProviderPayment(store, paymentId, providerPayment, persistS
   }
   order.providerPaymentId = paymentId;
   order.paymentStatus = paymentStatus;
-  order.payment = isPixPayment(providerPayment) ? "Pix via Mercado Pago" : "Dinheiro em conta via Mercado Pago";
+  order.payment = "Pix via Mercado Pago";
   if (["rejected", "cancelled", "expired"].includes(paymentStatus) && !order.stockReleased) {
     for (const item of order.items) {
       const product = store.products.find((candidate) => candidate.id === item.id);
