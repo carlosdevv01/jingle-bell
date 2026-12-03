@@ -92,6 +92,41 @@ class SharedAuthPool {
   }
 }
 
+class ProductAdminPool extends SharedAuthPool {
+  products = new Map();
+
+  async query(sql, values = []) {
+    const statement = String(sql).replace(/\s+/g, " ").trim();
+    if (statement.startsWith("INSERT INTO products")) {
+      const row = {
+        id: values[0],
+        name: values[1],
+        category: values[2],
+        description: values[3],
+        price: String(values[4]),
+        compare_at: values[5] == null ? null : String(values[5]),
+        stock: values[6],
+        image: values[7],
+        badge: values[8],
+        images_json: JSON.parse(values[9]),
+        active: values[10]
+      };
+      this.products.set(row.id, row);
+      return { rowCount: 1, rows: [row] };
+    }
+    if (statement.includes("FROM products")) {
+      const rows = [...this.products.values()]
+        .filter((product) => !statement.includes("WHERE active = TRUE") || product.active)
+        .sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
+      return { rowCount: rows.length, rows };
+    }
+    if (statement.includes("FROM orders") || statement.includes("FROM customers")) {
+      return { rowCount: 0, rows: [] };
+    }
+    return super.query(statement, values);
+  }
+}
+
 function request(method, url, { body, cookie, ip = "127.0.0.1", headers = {} } = {}) {
   const bytes = Buffer.isBuffer(body) ? body : body == null ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body));
   const stream = Readable.from(bytes.length ? [bytes] : []);
@@ -429,6 +464,60 @@ test("API adapter returns the existing JSON 404 shape for unknown API routes", a
   const result = await call(application, "GET", "/api/not-a-route");
   assert.equal(result.status, 404);
   assert.deepEqual(result.body, { error: "Rota não encontrada." });
+});
+
+test("admin product API creates products and persists edits without losing unchanged fields", async (t) => {
+  const previousVercel = process.env.VERCEL;
+  process.env.VERCEL = "1";
+  t.after(() => {
+    if (previousVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = previousVercel;
+  });
+  const pool = new ProductAdminPool();
+  const application = await createApplication({ pool, assertDatabase: false });
+  t.after(() => application.close());
+
+  const setup = await call(application, "POST", "/api/admin/setup", {
+    body: { email: "admin@example.com", password: "a-secure-test-password" }
+  });
+  assert.equal(setup.status, 201);
+  const cookie = setup.headers["set-cookie"].match(/casa_admin=([a-f\d]{64})/i)[0];
+  const newProduct = {
+    id: "",
+    name: "Produto de teste",
+    category: "Bolas e enfeites",
+    description: "Descrição do produto de teste.",
+    price: 99.99,
+    compareAt: null,
+    stock: 7,
+    image: "/images/test-product.webp",
+    images: ["/images/test-product.webp"],
+    active: true,
+    badge: ""
+  };
+
+  const created = await call(application, "POST", "/api/admin/products", { cookie, body: newProduct });
+  assert.equal(created.status, 200);
+  assert.match(created.body.product.id, /^produto-[a-f\d]{12}$/);
+  assert.equal(created.body.product.price, 99.99);
+
+  const edited = await call(application, "POST", "/api/admin/products", {
+    cookie,
+    body: { ...newProduct, id: created.body.product.id, price: 129.5 }
+  });
+  assert.equal(edited.status, 200);
+  assert.equal(edited.body.product.id, created.body.product.id);
+  assert.equal(edited.body.product.price, 129.5);
+  assert.equal(edited.body.product.name, newProduct.name);
+  assert.equal(edited.body.product.description, newProduct.description);
+  assert.equal(edited.body.product.stock, newProduct.stock);
+
+  const adminData = await call(application, "GET", "/api/admin/data", { cookie });
+  assert.equal(adminData.status, 200);
+  assert.equal(adminData.body.products.find((product) => product.id === created.body.product.id).price, 129.5);
+  const store = await call(application, "GET", "/api/store");
+  assert.equal(store.status, 200);
+  assert.equal(store.body.products.find((product) => product.id === created.body.product.id).price, 129.5);
 });
 
 test("Cron handler rejects missing secrets and accepts an authenticated empty batch", async (t) => {

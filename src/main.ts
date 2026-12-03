@@ -115,6 +115,32 @@ const e = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, (char) => 
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
 })[char]!);
 const formatMoney = (value: number) => money.format(value);
+const formatPriceInput = (value: number | null) => value == null ? "" : value.toFixed(2).replace(".", ",");
+function parsePriceInput(value: FormDataEntryValue | undefined): number | null {
+  const raw = String(value ?? "").trim().replace(/\s/g, "");
+  if (!raw) return null;
+  const lastComma = raw.lastIndexOf(",");
+  const lastPeriod = raw.lastIndexOf(".");
+  let normalized = raw;
+  if (lastComma >= 0 && lastPeriod >= 0) {
+    const decimalSeparator = lastComma > lastPeriod ? "," : ".";
+    const groupingSeparator = decimalSeparator === "," ? "." : ",";
+    const decimalIndex = raw.lastIndexOf(decimalSeparator);
+    const integerPart = raw.slice(0, decimalIndex);
+    const decimalPart = raw.slice(decimalIndex + 1);
+    if (!/^\d{1,2}$/.test(decimalPart)) return null;
+    if (integerPart.includes(groupingSeparator)) {
+      const groups = integerPart.split(groupingSeparator);
+      if (!/^\d{1,3}$/.test(groups[0]) || groups.slice(1).some((group) => !/^\d{3}$/.test(group))) return null;
+    }
+    normalized = `${integerPart.split(groupingSeparator).join("")}.${decimalPart}`;
+  } else if (lastComma >= 0) {
+    normalized = raw.replace(",", ".");
+  }
+  if (!/^\d+(?:\.\d{1,2})?$/.test(normalized)) return null;
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
 const cartCount = () => state.cart.reduce((sum, line) => sum + line.quantity, 0);
 const findProduct = (id: string) => state.products.find((product) => product.id === id);
 const cartSubtotal = () => state.cart.reduce((sum, line) => sum + (findProduct(line.id)?.price || 0) * line.quantity, 0);
@@ -387,7 +413,7 @@ function renderAdmin() {
 function adminProductsMarkup(products: Product[]) {
   const edit = state.editingProduct;
   return `<div class="admin-content"><div class="admin-section-heading"><div><h3>Catálogo</h3><p>${products.length} produtos cadastrados</p></div><button class="button button-primary" data-action="new-product">+ Novo produto</button></div>
-    ${edit ? `<form id="product-form" class="product-admin-form"><input type="hidden" name="id" value="${e(edit.id)}"/><label>Nome<input name="name" required maxlength="100" value="${e(edit.name)}"/></label><label>Categoria<select name="category" required>${state.categories.map((category) => `<option ${edit.category === category ? "selected" : ""}>${e(category)}</option>`).join("")}</select></label><label>Preço (R$)<input name="price" type="number" step="0.01" min="0" required value="${edit.price}"/></label><label>Preço anterior (R$)<input name="compareAt" type="number" step="0.01" min="0" value="${edit.compareAt ?? ""}"/></label><label>Estoque<input name="stock" type="number" min="0" step="1" required value="${edit.stock}"/></label><label>Selo<input name="badge" maxlength="30" value="${e(edit.badge)}"/></label><label class="span-two">Descrição<input name="description" required maxlength="500" value="${e(edit.description)}"/></label><label class="span-two">Fotos (uma URL segura por linha)<textarea name="images" rows="4" required>${e((edit.images.length ? edit.images : [edit.image]).join("\n"))}</textarea></label><div class="admin-form-actions"><button type="button" class="outline-button" data-action="cancel-product">Cancelar</button><button class="button button-primary" type="submit">Salvar produto</button></div></form>` : ""}
+    ${edit ? `<form id="product-form" class="product-admin-form"><input type="hidden" name="id" value="${e(edit.id)}"/><label>Nome<input name="name" required maxlength="100" value="${e(edit.name)}"/></label><label>Categoria<select name="category" required>${state.categories.map((category) => `<option ${edit.category === category ? "selected" : ""}>${e(category)}</option>`).join("")}</select></label><label>Preço (R$)<input name="price" type="text" inputmode="decimal" autocomplete="off" required value="${formatPriceInput(edit.price)}"/></label><label>Preço anterior (R$)<input name="compareAt" type="text" inputmode="decimal" autocomplete="off" value="${formatPriceInput(edit.compareAt)}"/></label><label>Estoque<input name="stock" type="number" min="0" step="1" required value="${edit.stock}"/></label><label>Selo<input name="badge" maxlength="30" value="${e(edit.badge)}"/></label><label class="span-two">Descrição<input name="description" required maxlength="500" value="${e(edit.description)}"/></label><label class="span-two">Fotos (uma URL segura por linha)<textarea name="images" rows="4" required>${e((edit.images.length ? edit.images : [edit.image]).join("\n"))}</textarea></label><div class="admin-form-actions"><button type="button" class="outline-button" data-action="cancel-product">Cancelar</button><button class="button button-primary" type="submit">Salvar produto</button></div></form>` : ""}
     <div class="admin-product-list">${products.map((product) => `<article class="admin-product-row"><img src="${e(safeImage(product.image))}" alt=""/><div><b>${e(product.name)}</b><small>${e(product.category)}</small></div><span>${formatMoney(product.price)}</span><span class="${product.stock < 4 ? "low-stock" : ""}">${product.stock} un.</span><button class="outline-button" data-action="edit-product" data-id="${e(product.id)}">Editar</button></article>`).join("") || `<p class="empty-state">Nenhum produto cadastrado.</p>`}</div></div>`;
 }
 
@@ -737,12 +763,30 @@ app.addEventListener("submit", async (event) => {
     }
     if (form.id === "product-form") {
       const values = Object.fromEntries(new FormData(form).entries());
+      const price = parsePriceInput(values.price);
+      const compareAt = String(values.compareAt || "").trim() ? parsePriceInput(values.compareAt) : null;
+      if (price === null || (String(values.compareAt || "").trim() && compareAt === null)) {
+        toast("Informe preços válidos. Use vírgula ou ponto para os centavos.", true);
+        return;
+      }
       const images = String(values.images || "").split(/\r?\n/).map((image) => image.trim()).filter(Boolean);
-      const product = { ...values, image: images[0] || "", images, active: true, price: Number(values.price), compareAt: values.compareAt ? Number(values.compareAt) : null, stock: Number(values.stock) };
-      await api("/api/admin/products", { method: "POST", body: JSON.stringify(product) });
+      const product = { ...values, id: String(values.id || ""), image: images[0] || "", images, active: true, price, compareAt, stock: Number(values.stock) };
+      const saved = await api<{ product: Product }>("/api/admin/products", { method: "POST", body: JSON.stringify(product) });
+      if (Math.round(saved.product.price * 100) !== Math.round(price * 100)) {
+        throw new Error("O servidor não confirmou o preço informado. Tente novamente.");
+      }
+      product.id = saved.product.id;
+      const [store, adminData] = await Promise.all([
+        api<StoreData>("/api/store"),
+        api<AdminData>("/api/admin/data")
+      ]);
+      const refreshedProduct = adminData.products.find((item) => item.id === product.id);
+      if (!refreshedProduct || Math.round(refreshedProduct.price * 100) !== Math.round(price * 100)) {
+        throw new Error("O preço não foi confirmado ao atualizar o catálogo. Tente novamente.");
+      }
+      state.products = store.products;
+      state.adminData = adminData;
       state.editingProduct = null;
-      state.products = (await api<StoreData>("/api/store")).products;
-      state.adminData = await api<AdminData>("/api/admin/data");
       render();
       renderAdmin();
       toast("Produto salvo.");

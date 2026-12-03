@@ -200,3 +200,10 @@ Esta atualização registra as verificações feitas após a solicitação de de
 - **Qualidade após a correção:** `npm test` passou com 77/77 testes; `npm run build`, sintaxe dos 14 módulos API e `git diff --check` passaram. O teste PostgreSQL de integração anterior não executou casos, pois não havia banco descartável configurado.
 - **Limitações restantes:** os valores das variáveis Production foram confirmados pelo responsável, mas não puderam ser inspecionados independentemente no painel. Não foram inspecionados logs runtime Vercel nem usados credenciais administrativas. A configuração externa do webhook permanece por confirmar.
 - Nenhum pagamento, bootstrap administrativo, chamada GET do cron, alteração de pedidos, dados de clientes ou contas administrativas foi executado nesta correção.
+
+## Atualização — correção do cadastro e edição de produtos — 2026-12-03
+
+- **Causa no preço:** o formulário usava `input type="number"` para moeda brasileira. A entrada com vírgula decimal podia ser rejeitada ou interpretada de forma inconsistente pelo navegador. O campo agora usa entrada decimal em texto, mostra preços no formato `99,99` e valida/converte decimais brasileiros e entradas com agrupamento antes de enviar número ao backend.
+- **Causa na criação/lista:** a verificação de preço pós-gravação procurava o produto pelo ID vazio enviado no cadastro novo; o servidor gera o ID. A confirmação agora passa a usar o ID retornado pela API antes de recarregar e validar os catálogos público e administrativo.
+- **Fluxo validado:** a API continua protegida pela sessão administrativa e grava com PostgreSQL `INSERT ... ON CONFLICT (id) DO UPDATE`. Teste automatizado autenticado cobriu cadastro com ID gerado, edição do mesmo produto, retenção dos demais campos e leitura atualizada pelas APIs pública e administrativa.
+- **Validação local:** `npm test` passou com 78/78 testes; `npm run build` e `git diff --check` passaram. Nenhuma alteração foi feita diretamente no banco Production ou nos dados de produtos.
