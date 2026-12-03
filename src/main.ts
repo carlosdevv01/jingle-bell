@@ -83,6 +83,7 @@ const state: {
   editingProduct: null
 };
 const checkoutAttemptStorageKey = "casa-checkout-attempt";
+const submittingProductForms = new WeakSet<HTMLFormElement>();
 
 function cartSignature() {
   return JSON.stringify([...state.cart]
@@ -748,11 +749,19 @@ function updateCheckoutTotal() {
   if (total) total.textContent = formatMoney(subtotal - discount);
 }
 
+app.addEventListener("invalid", (event) => {
+  const target = event.target as HTMLInputElement;
+  if (target.form?.getAttribute("id") === "product-form") {
+    toast("Preencha todos os campos obrigatórios do produto antes de salvar.", true);
+  }
+}, true);
+
 app.addEventListener("submit", async (event) => {
   const form = event.target as HTMLFormElement;
+  const formId = form.getAttribute("id");
   event.preventDefault();
   try {
-    if (form.id === "admin-login-form") {
+    if (formId === "admin-login-form") {
       const body = Object.fromEntries(new FormData(form).entries());
       await api(state.adminSetupRequired ? "/api/admin/setup" : "/api/admin/login", { method: "POST", body: JSON.stringify(body) });
       state.adminAuthenticated = true;
@@ -761,37 +770,48 @@ app.addEventListener("submit", async (event) => {
       toast("Acesso autorizado.");
       renderAdmin();
     }
-    if (form.id === "product-form") {
-      const values = Object.fromEntries(new FormData(form).entries());
-      const price = parsePriceInput(values.price);
-      const compareAt = String(values.compareAt || "").trim() ? parsePriceInput(values.compareAt) : null;
-      if (price === null || (String(values.compareAt || "").trim() && compareAt === null)) {
-        toast("Informe preços válidos. Use vírgula ou ponto para os centavos.", true);
-        return;
+    if (formId === "product-form") {
+      if (submittingProductForms.has(form)) return;
+      submittingProductForms.add(form);
+      const submitButton = form.querySelector<HTMLButtonElement>('button[type="submit"]');
+      if (submitButton) submitButton.disabled = true;
+      form.setAttribute("aria-busy", "true");
+      try {
+        const values = Object.fromEntries(new FormData(form).entries());
+        const price = parsePriceInput(values.price);
+        const compareAt = String(values.compareAt || "").trim() ? parsePriceInput(values.compareAt) : null;
+        if (price === null || (String(values.compareAt || "").trim() && compareAt === null)) {
+          toast("Informe preços válidos. Use vírgula ou ponto para os centavos.", true);
+          return;
+        }
+        const images = String(values.images || "").split(/\r?\n/).map((image) => image.trim()).filter(Boolean);
+        const product = { ...values, id: String(values.id || ""), image: images[0] || "", images, active: true, price, compareAt, stock: Number(values.stock) };
+        const saved = await api<{ product: Product }>("/api/admin/products", { method: "POST", body: JSON.stringify(product) });
+        if (Math.round(saved.product.price * 100) !== Math.round(price * 100)) {
+          throw new Error("O servidor não confirmou o preço informado. Tente novamente.");
+        }
+        product.id = saved.product.id;
+        const [store, adminData] = await Promise.all([
+          api<StoreData>("/api/store"),
+          api<AdminData>("/api/admin/data")
+        ]);
+        const refreshedProduct = adminData.products.find((item) => item.id === product.id);
+        if (!refreshedProduct || Math.round(refreshedProduct.price * 100) !== Math.round(price * 100)) {
+          throw new Error("O preço não foi confirmado ao atualizar o catálogo. Tente novamente.");
+        }
+        state.products = store.products;
+        state.adminData = adminData;
+        state.editingProduct = null;
+        render();
+        renderAdmin();
+        toast("Produto salvo.");
+      } finally {
+        submittingProductForms.delete(form);
+        form.removeAttribute("aria-busy");
+        if (submitButton?.isConnected) submitButton.disabled = false;
       }
-      const images = String(values.images || "").split(/\r?\n/).map((image) => image.trim()).filter(Boolean);
-      const product = { ...values, id: String(values.id || ""), image: images[0] || "", images, active: true, price, compareAt, stock: Number(values.stock) };
-      const saved = await api<{ product: Product }>("/api/admin/products", { method: "POST", body: JSON.stringify(product) });
-      if (Math.round(saved.product.price * 100) !== Math.round(price * 100)) {
-        throw new Error("O servidor não confirmou o preço informado. Tente novamente.");
-      }
-      product.id = saved.product.id;
-      const [store, adminData] = await Promise.all([
-        api<StoreData>("/api/store"),
-        api<AdminData>("/api/admin/data")
-      ]);
-      const refreshedProduct = adminData.products.find((item) => item.id === product.id);
-      if (!refreshedProduct || Math.round(refreshedProduct.price * 100) !== Math.round(price * 100)) {
-        throw new Error("O preço não foi confirmado ao atualizar o catálogo. Tente novamente.");
-      }
-      state.products = store.products;
-      state.adminData = adminData;
-      state.editingProduct = null;
-      render();
-      renderAdmin();
-      toast("Produto salvo.");
     }
-    if (form.id === "checkout-form") {
+    if (formId === "checkout-form") {
       const values = Object.fromEntries(new FormData(form).entries());
       const shipping = state.shippingOptions[state.selectedShipping];
       const submitButton = form.querySelector<HTMLButtonElement>('button[type="submit"]');

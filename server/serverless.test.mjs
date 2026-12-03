@@ -94,10 +94,14 @@ class SharedAuthPool {
 
 class ProductAdminPool extends SharedAuthPool {
   products = new Map();
+  productUpsertCalls = 0;
+  failProductUpsert = false;
 
   async query(sql, values = []) {
     const statement = String(sql).replace(/\s+/g, " ").trim();
     if (statement.startsWith("INSERT INTO products")) {
+      this.productUpsertCalls += 1;
+      if (this.failProductUpsert) throw new Error("Synthetic product persistence failure.");
       const row = {
         id: values[0],
         name: values[1],
@@ -477,6 +481,9 @@ test("admin product API creates products and persists edits without losing uncha
   const application = await createApplication({ pool, assertDatabase: false });
   t.after(() => application.close());
 
+  const unauthorized = await call(application, "POST", "/api/admin/products", { body: {} });
+  assert.equal(unauthorized.status, 401);
+
   const setup = await call(application, "POST", "/api/admin/setup", {
     body: { email: "admin@example.com", password: "a-secure-test-password" }
   });
@@ -518,6 +525,37 @@ test("admin product API creates products and persists edits without losing uncha
   const store = await call(application, "GET", "/api/store");
   assert.equal(store.status, 200);
   assert.equal(store.body.products.find((product) => product.id === created.body.product.id).price, 129.5);
+
+  const invalid = await call(application, "POST", "/api/admin/products", {
+    cookie,
+    body: { ...newProduct, price: -1 }
+  });
+  assert.equal(invalid.status, 400);
+  assert.equal(pool.products.size, 1);
+
+  const malformedJson = await call(application, "POST", "/api/admin/products", {
+    cookie,
+    body: Buffer.from("{")
+  });
+  assert.equal(malformedJson.status, 400);
+  assert.equal(pool.products.size, 1);
+
+  const invalidJsonShape = await call(application, "POST", "/api/admin/products", {
+    cookie,
+    body: Buffer.from("null")
+  });
+  assert.equal(invalidJsonShape.status, 400);
+  assert.equal(pool.products.size, 1);
+
+  pool.failProductUpsert = true;
+  const persistenceFailure = await call(application, "POST", "/api/admin/products", {
+    cookie,
+    body: { ...newProduct, id: created.body.product.id, price: 149.99 }
+  });
+  assert.equal(persistenceFailure.status, 500);
+  assert.deepEqual(persistenceFailure.body, { error: "Não foi possível concluir a solicitação." });
+  assert.equal(pool.products.get(created.body.product.id).price, "129.5");
+  assert.equal(pool.productUpsertCalls, 3);
 });
 
 test("Cron handler rejects missing secrets and accepts an authenticated empty batch", async (t) => {

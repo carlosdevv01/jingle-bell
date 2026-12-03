@@ -456,7 +456,11 @@ async function handleApi(request, response, url) {
       return json(response, 200, { ...data, orders });
     }
     if (method === "POST" && route === "/api/admin/products") {
-      const product = safeProduct(await bodyJson(request));
+      const body = await bodyJson(request);
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return json(response, 400, { error: "Os dados do produto são inválidos." });
+      }
+      const product = safeProduct(body);
       if (!validProduct(product)) return json(response, 400, { error: "Confira nome, categoria, preço, estoque e foto do produto." });
       if (!product.id) product.id = `produto-${randomBytes(6).toString("hex")}`;
       return json(response, 200, { product: await upsertProduct(database, product) });
