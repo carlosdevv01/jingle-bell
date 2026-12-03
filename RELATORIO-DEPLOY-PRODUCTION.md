@@ -184,4 +184,8 @@ Esta atualização registra as verificações feitas após a solicitação de de
 - **Deploy ainda bloqueado:** não foi possível confirmar os valores das variáveis, os comandos/runtime remotos nem o plano Vercel. O cron local está configurado para cada cinco minutos, mas o suporte do plano remoto não foi confirmado. A branch é Production, então fazer push agora iniciaria o deploy sem a `DATABASE_URL`; nenhum push ou deploy foi feito.
 - **Webhook e cron:** o código contém o endpoint Mercado Pago `/api/webhooks/mercadopago` e a configuração local `/api/cron/mercadopago`; a URL/assinatura registrada no painel do Mercado Pago e o cron ativo não puderam ser confirmados, pois ainda não há deployment.
 
-**Ação manual necessária para liberar publicação:** criar `DATABASE_URL` no ambiente Production do projeto Vercel `natal` com o valor já guardado localmente em `.env` (não enviar o valor por chat), e restaurar o acesso funcional ao formulário Vercel para validar as demais configurações e o plano. Depois disso, verificar os valores ocultos de Production no painel sem compartilhá-los; só então fazer push e acompanhar o deployment.
+## Atualização após confirmação do responsável — 2026-12-03
+
+- O responsável confirmou que adicionou `DATABASE_URL` em Production usando o valor local, e confirmou as configurações de Production e a compatibilidade do plano com o cron de cinco minutos. Nenhum segredo foi enviado por chat.
+- A página integrada de variáveis Vercel não carregou as linhas após atualização, portanto não foi possível fazer uma segunda verificação independente dos valores. O resultado é registrado como confirmação do responsável, não como inspeção direta dos valores.
+- Com a migration 006 aplicada e a confirmação recebida, o push autorizado para a branch Production pode ser feito para iniciar o deployment. A validação runtime e a publicação efetiva permanecem pendentes até o push.
