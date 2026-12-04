@@ -45,6 +45,9 @@ class SharedAuthPool {
     if (statement.startsWith("DELETE FROM admin_sessions")) {
       return { rowCount: this.sessions.delete(values[0]) ? 1 : 0, rows: [] };
     }
+    if (statement.startsWith("DELETE FROM admin_login_attempts")) {
+      return { rowCount: this.attempts.delete(values[0]) ? 1 : 0, rows: [] };
+    }
     if (statement.startsWith("SELECT attempts, window_started_at, blocked_until")) {
       const attempt = this.attempts.get(values[0]);
       return { rowCount: attempt ? 1 : 0, rows: attempt ? [{ ...attempt }] : [] };
@@ -369,6 +372,37 @@ test("admin setup is single-winner and sessions persist across application insta
   assert.equal(loggedOut.status, 200);
   const afterLogout = await call(second, "GET", "/api/admin/session", { cookie: `casa_admin=${token}` });
   assert.equal(afterLogout.body.authenticated, false);
+});
+
+test("admin login validates same-origin requests and rejects cross-origin requests", async (t) => {
+  const pool = new SharedAuthPool();
+  const application = await createApplication({ pool, assertDatabase: false });
+  t.after(() => application.close());
+
+  const setup = await call(application, "POST", "/api/admin/setup", {
+    body: { email: "admin@example.com", password: "a-secure-test-password" },
+    headers: { host: "localhost:8080", origin: "http://localhost:8080" }
+  });
+  assert.equal(setup.status, 201);
+
+  const validOrigin = await call(application, "POST", "/api/admin/logout", {
+    headers: { host: "localhost:8080", origin: "http://localhost:8080" },
+    cookie: setup.headers["set-cookie"].match(/casa_admin=[a-f\d]{64}/i)[0]
+  });
+  assert.equal(validOrigin.status, 200);
+
+  const login = await call(application, "POST", "/api/admin/login", {
+    body: { email: "admin@example.com", password: "a-secure-test-password" },
+    headers: { host: "localhost:8080", origin: "http://localhost:8080" }
+  });
+  assert.equal(login.status, 200);
+  assert.equal(login.body.authenticated, true);
+
+  const crossOrigin = await call(application, "POST", "/api/admin/login", {
+    body: { email: "admin@example.com", password: "a-secure-test-password" },
+    headers: { host: "localhost:8080", origin: "https://attacker.example" }
+  });
+  assert.equal(crossOrigin.status, 403);
 });
 
 test("admin login lockout is shared and blocks after eight failures in the 15-minute window", async (t) => {

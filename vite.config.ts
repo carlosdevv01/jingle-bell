@@ -7,7 +7,15 @@ export default defineConfig({
     strictPort: true,
     allowedHosts: ["reverend-eclair-character.ngrok-free.dev"],
     proxy: {
-      "/api": "http://127.0.0.1:3001"
+      "/api": {
+        target: "http://127.0.0.1:3001",
+        configure(proxy) {
+          proxy.on("proxyReq", (proxyRequest, request) => {
+            const host = request.headers.host;
+            if (host) proxyRequest.setHeader("Host", host);
+          });
+        }
+      }
     }
   }
 });
