@@ -308,7 +308,7 @@ function renderProductPage(product: Product) {
     <header class="site-header">
       <div class="header-inner">
         <a class="brand" href="/" data-action="product-home" aria-label="Casa de Natal, início">
-          <span class="brand-mark" aria-hidden="true"><span>✳</span></span><span class="brand-name">casa <b>de natal</b><small>DECORAÇÃO COM ENCANTO</small></span>
+          <span class="brand-mark" aria-hidden="true"><img src="/favicon.svg" alt="" /></span><span class="brand-name">casa <b>de natal</b><small>DECORAÇÃO COM ENCANTO</small></span>
         </a>
         <nav class="main-nav ${state.mobileMenuOpen ? "is-open" : ""}" id="primary-navigation" aria-label="Navegação principal">
           <a href="/#colecao" data-action="product-home-link">Coleção</a><a href="/#colecao" data-action="product-home-link">Categorias</a><a href="/#colecao" data-action="product-home-link">Como comprar</a>
@@ -366,7 +366,7 @@ function renderProductPage(product: Product) {
       </section>
       ${relatedProducts.length ? `<section class="related-products"><div class="section-heading"><div><span class="eyebrow dark">MAIS PARA DESCOBRIR</span><h2>Da categoria <em>${e(product.category)}</em></h2></div><a class="text-link" href="/#colecao" data-action="product-home-link">Ver coleção <span>→</span></a></div><div class="product-grid">${relatedProducts.map(productCard).join("")}</div></section>` : ""}
     </main>
-    <footer class="product-page-footer"><a href="https://instagram.com/lojacasadenatal" target="_blank" rel="noreferrer">Instagram @lojacasadenatal ↗</a><a href="/#privacidade" data-action="product-home-link">Aviso de privacidade</a><button data-action="admin" class="footer-admin">Acesso administrativo</button></footer>
+    <footer class="product-page-footer"><div class="footer-brand"><span class="brand-name footer-brand-name">casa <b>de natal</b><small>SEU NATAL COMEÇA AQUI</small></span></div></footer>
     <div id="overlay-root"></div>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>`;
   const mainImage = document.querySelector<HTMLImageElement>("#product-main-image");
@@ -445,7 +445,7 @@ function render() {
     <header class="site-header">
       <div class="header-inner">
         <a class="brand" href="#" data-action="home" aria-label="Casa de Natal, início">
-          <span class="brand-mark" aria-hidden="true"><span>✳</span></span><span class="brand-name">casa <b>de natal</b><small>DECORAÇÃO COM ENCANTO</small></span>
+          <span class="brand-mark" aria-hidden="true"><img src="/favicon.svg" alt="" /></span><span class="brand-name">casa <b>de natal</b><small>DECORAÇÃO COM ENCANTO</small></span>
         </a>
         <nav class="main-nav ${state.mobileMenuOpen ? "is-open" : ""}" id="primary-navigation" aria-label="Navegação principal">
           <a href="#colecao" data-action="mobile-nav">Coleção</a><a href="#colecao" data-action="mobile-nav">Categorias</a><a href="#colecao" data-action="mobile-nav">Como comprar</a><a href="#colecao" data-action="mobile-nav">Ofertas</a>
@@ -466,12 +466,7 @@ function render() {
         ${filtered.length ? `<div class="product-grid">${filtered.map(productCard).join("")}</div>` : `<div class="empty-state">Não encontramos produtos com esse filtro. <button class="text-link" data-action="category" data-category="Todos">Ver todos</button></div>`}
       </section>
     </main>
-    <footer class="site-footer"><div class="footer-main">
-      <div class="footer-brand"><a class="brand brand-footer" href="#" data-action="home"><span class="brand-mark">✳</span><span class="brand-name">casa <b>de natal</b><small>SEU NATAL COMEÇA AQUI</small></span></a><p>Seu Natal começa aqui!<br/>Detalhes cheios de afeto para celebrar.</p></div>
-      <div><h3>Explore</h3><a href="#colecao">Nossa coleção</a><a href="#colecao">Categorias</a><a href="#colecao">Como comprar</a><a href="#colecao">Ofertas especiais</a></div>
-      <div><h3>Atendimento</h3><a href="https://instagram.com/lojacasadenatal" target="_blank" rel="noreferrer">Fale com a gente no Instagram</a><a href="https://instagram.com/lojacasadenatal" target="_blank" rel="noreferrer">@lojacasadenatal</a></div>
-      <div class="footer-news"><h3>Uma dose de encanto</h3><p>Novidades e inspiração para um Natal inesquecível.</p><a class="footer-instagram" href="https://instagram.com/lojacasadenatal" target="_blank" rel="noreferrer">Acompanhe nosso Instagram <span>↗</span></a></div>
-    </div><details class="privacy-disclosure" id="privacidade"><summary>Aviso de Privacidade e LGPD</summary><p>Nome, e-mail, telefone, endereço/CEP e itens são utilizados para processar pedidos. Para novos pedidos, o CPF/CNPJ informado é enviado ao Mercado Pago para processar o Pix; dados bancários não são armazenados pela loja. Pedidos antigos podem continuar vinculados ao PagBank ou ao Mercado Pago. O CEP também é consultado no serviço público ViaCEP. Os dados dos pedidos são mantidos no banco da loja. Para dúvidas sobre pedidos e privacidade, <a href="https://instagram.com/lojacasadenatal" target="_blank" rel="noreferrer">fale com a Casa de Natal pelo Instagram</a>. A loja ainda precisa identificar o controlador dos dados e informar os prazos de retenção e eliminação, além de revisar este aviso para os fornecedores efetivamente contratados.</p></details><div class="footer-bottom"><span>© ${new Date().getFullYear()} Casa de Natal. Todos os direitos reservados.</span><span>Uma loja feita para celebrar ✦</span><button data-action="admin" class="footer-admin">Acesso administrativo</button></div></footer>
+    <footer class="site-footer"><div class="footer-brand"><span class="brand-name footer-brand-name">casa <b>de natal</b><small>SEU NATAL COMEÇA AQUI</small></span></div></footer>
     <div id="overlay-root"></div>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>`;
   attachImageFallbacks();
