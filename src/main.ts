@@ -13,6 +13,16 @@ type Product = {
   active: boolean;
   badge: string;
 };
+type ProductImageDraft = {
+  key: string;
+  url: string;
+  previewUrl: string;
+  file: File | null;
+  progress: number;
+  uploading: boolean;
+  error: string;
+  xhr?: XMLHttpRequest;
+};
 
 type CartLine = { id: string; quantity: number };
 type ShippingOption = { id: string; name: string; price: number; days: string };
@@ -54,6 +64,8 @@ const state: {
   checkoutKey: string;
   activeCategory: string;
   search: string;
+  adminProductSearch: string;
+  mobileMenuOpen: boolean;
   shippingOptions: ShippingOption[];
   selectedShipping: number;
   couponCode: string;
@@ -72,6 +84,8 @@ const state: {
   checkoutKey: "",
   activeCategory: "Todos",
   search: "",
+  adminProductSearch: "",
+  mobileMenuOpen: false,
   shippingOptions: [],
   selectedShipping: 0,
   couponCode: "",
@@ -84,6 +98,8 @@ const state: {
 };
 const checkoutAttemptStorageKey = "casa-checkout-attempt";
 const submittingProductForms = new WeakSet<HTMLFormElement>();
+let adminProductImages: ProductImageDraft[] = [];
+let nextProductImageKey = 0;
 
 function cartSignature() {
   return JSON.stringify([...state.cart]
@@ -145,7 +161,93 @@ function parsePriceInput(value: FormDataEntryValue | undefined): number | null {
 const cartCount = () => state.cart.reduce((sum, line) => sum + line.quantity, 0);
 const findProduct = (id: string) => state.products.find((product) => product.id === id);
 const cartSubtotal = () => state.cart.reduce((sum, line) => sum + (findProduct(line.id)?.price || 0) * line.quantity, 0);
+function updateCartIndicators() {
+  const count = cartCount();
+  document.querySelectorAll<HTMLElement>(".cart-count").forEach((badge) => {
+    badge.textContent = String(count);
+  });
+  document.querySelectorAll<HTMLButtonElement>(".cart-button").forEach((button) => {
+    button.setAttribute("aria-label", `Abrir sacola com ${count} ${count === 1 ? "item" : "itens"}`);
+  });
+}
 const safeImage = (image: string) => /^https:\/\//i.test(image) || image.startsWith("/") ? image : "";
+const slugify = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+  .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+const productUrl = (product: Product) => `/produto/${slugify(product.name)}/${encodeURIComponent(product.id)}`;
+
+function productForCurrentRoute() {
+  const segments = window.location.pathname.split("/").filter(Boolean);
+  if (segments[0] !== "produto" || !segments[2]) return null;
+  try {
+    return findProduct(decodeURIComponent(segments[2])) || null;
+  } catch {
+    return null;
+  }
+}
+
+function setMeta(selector: string, attribute: "name" | "property", key: string, content: string) {
+  let element = document.head.querySelector<HTMLMetaElement>(selector);
+  if (!element) {
+    element = document.createElement("meta");
+    element.setAttribute(attribute, key);
+    document.head.append(element);
+  }
+  element.content = content;
+}
+
+function updateSeo(product?: Product) {
+  document.head.querySelector('meta[name="robots"]')?.remove();
+  const canonicalUrl = new URL(product ? productUrl(product) : "/", window.location.origin).href;
+  const title = product ? `${product.name} | Casa de Natal` : "Casa de Natal | Seu Natal começa aqui!";
+  const description = product
+    ? `${product.description} ${product.stock > 0 ? `${product.stock} ${product.stock === 1 ? "unidade disponível" : "unidades disponíveis"}.` : "Produto indisponível no momento."} Preço: ${formatMoney(product.price)}.`
+    : "Casa de Natal — decoração, presentes e encanto para celebrar a época mais especial do ano.";
+  const image = product ? safeImage(product.image) : "/images/arvore-laponia.webp";
+  document.title = title;
+  setMeta('meta[name="description"]', "name", "description", description.slice(0, 320));
+  setMeta('meta[property="og:type"]', "property", "og:type", product ? "product" : "website");
+  setMeta('meta[property="og:title"]', "property", "og:title", title);
+  setMeta('meta[property="og:description"]', "property", "og:description", description.slice(0, 320));
+  setMeta('meta[property="og:url"]', "property", "og:url", canonicalUrl);
+  setMeta('meta[property="og:image"]', "property", "og:image", image ? new URL(image, window.location.origin).href : "");
+  setMeta('meta[property="og:image:alt"]', "property", "og:image:alt", product ? product.name : "Decoração natalina da Casa de Natal");
+  setMeta('meta[property="product:price:amount"]', "property", "product:price:amount", product ? product.price.toFixed(2) : "");
+  setMeta('meta[property="product:price:currency"]', "property", "product:price:currency", product ? "BRL" : "");
+  let canonical = document.head.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+  if (!canonical) {
+    canonical = document.createElement("link");
+    canonical.rel = "canonical";
+    document.head.append(canonical);
+  }
+  canonical.href = canonicalUrl;
+
+  document.head.querySelector("#product-json-ld")?.remove();
+  if (product) {
+    const structuredData = {
+      "@context": "https://schema.org",
+      "@type": "Product",
+      name: product.name,
+      description: product.description,
+      image: (product.images.length ? product.images : [product.image])
+        .map(safeImage).filter(Boolean)
+        .map((source) => new URL(source, window.location.origin).href),
+      category: product.category,
+      productID: product.id,
+      offers: {
+        "@type": "Offer",
+        url: canonicalUrl,
+        priceCurrency: "BRL",
+        price: product.price.toFixed(2),
+        availability: product.stock > 0 ? "https://schema.org/InStock" : "https://schema.org/OutOfStock"
+      }
+    };
+    const script = document.createElement("script");
+    script.id = "product-json-ld";
+    script.type = "application/ld+json";
+    script.textContent = JSON.stringify(structuredData);
+    document.head.append(script);
+  }
+}
 
 async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(path, {
@@ -170,99 +272,203 @@ function productCard(product: Product) {
     : 0;
   const outOfStock = product.stock < 1;
   return `<article class="product-card">
-    <button class="product-photo" data-action="product-gallery" data-id="${e(product.id)}" aria-label="Ver detalhes e fotos de ${e(product.name)}">
-      <img src="${e(safeImage(product.image))}" alt="${e(product.name)}" loading="lazy" />
+    <button class="product-photo" data-action="product-page" data-id="${e(product.id)}" aria-label="Ver detalhes e fotos de ${e(product.name)}">
+      <img src="${e(safeImage(product.image))}" alt="${e(product.name)}" loading="lazy" decoding="async" />
       <span class="photo-fallback" aria-hidden="true">${["🎄", "✨", "💡", "🌿", "🎅", "✧", "🕯️", "🎁"][state.categories.indexOf(product.category)] || "✦"}</span>
       ${product.badge ? `<span class="product-badge">${e(product.badge)}</span>` : ""}
       <span class="photo-category">${e(product.category)}</span>
-      <span class="photo-view-hint">Ver detalhes</span>
+      <span class="photo-view-hint">Ver produto <span aria-hidden="true">↗</span></span>
       ${product.images.length > 1 ? `<span class="photo-count">${product.images.length} fotos</span>` : ""}
     </button>
     <div class="product-info">
-      <div class="product-title-row"><h3>${e(product.name)}</h3><span class="stock-dot ${outOfStock ? "empty" : ""}"></span></div>
+      <div class="product-title-row"><h3><a href="${e(productUrl(product))}" data-action="product-page" data-id="${e(product.id)}">${e(product.name)}</a></h3><span class="stock-dot ${outOfStock ? "empty" : ""}" aria-label="${outOfStock ? "Indisponível" : "Disponível"}"></span></div>
       <p class="product-description">${e(product.description)}</p>
       <div class="product-bottom"><div>
         ${product.compareAt && product.compareAt > product.price ? `<span class="old-price">${formatMoney(product.compareAt)}</span>` : ""}
         ${discountPercent ? `<span class="discount-label">−${discountPercent}%</span>` : ""}
         <strong class="price">${formatMoney(product.price)}</strong>
       </div>
-      <button class="add-button" data-action="add" data-id="${e(product.id)}" ${outOfStock ? "disabled" : ""} aria-label="Adicionar ao carrinho">
+      <button class="add-button" data-action="add" data-id="${e(product.id)}" ${outOfStock ? "disabled" : ""} aria-label="${outOfStock ? "Produto indisponível" : `Adicionar ${e(product.name)} ao carrinho`}">
         ${outOfStock ? "Esgotado" : '<span aria-hidden="true">+</span> Adicionar'}
       </button></div>
-      <p class="stock-label">${outOfStock ? "Produto indisponível no momento." : `${product.stock} ${product.stock === 1 ? "unidade" : "unidades"} disponíveis`}</p>
+      <p class="stock-label" role="status">${outOfStock ? "Produto indisponível no momento." : `${product.stock} ${product.stock === 1 ? "unidade disponível" : "unidades disponíveis"}`}</p>
     </div>
   </article>`;
 }
 
+function renderProductPage(product: Product) {
+  const images = product.images.length ? product.images : [product.image];
+  const relatedProducts = state.products.filter((item) => item.category === product.category && item.id !== product.id).slice(0, 4);
+  const outOfStock = product.stock < 1;
+  const discountPercent = product.compareAt && product.compareAt > product.price
+    ? Math.round((product.compareAt - product.price) / product.compareAt * 100)
+    : 0;
+  app.innerHTML = `
+    <div class="announcement"><span class="announcement-mark" aria-hidden="true">✦</span><span>Frete grátis na Promoção de Natal</span><span class="announcement-mark" aria-hidden="true">✦</span></div>
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="brand" href="/" data-action="product-home" aria-label="Casa de Natal, início">
+          <span class="brand-mark" aria-hidden="true"><span>✳</span></span><span class="brand-name">casa <b>de natal</b><small>DECORAÇÃO COM ENCANTO</small></span>
+        </a>
+        <nav class="main-nav ${state.mobileMenuOpen ? "is-open" : ""}" id="primary-navigation" aria-label="Navegação principal">
+          <a href="/#colecao" data-action="product-home-link">Coleção</a><a href="/#colecao" data-action="product-home-link">Categorias</a><a href="/#colecao" data-action="product-home-link">Como comprar</a>
+        </nav>
+        <div class="header-actions">
+          <label class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" placeholder="Buscar produtos" value="${e(state.search)}" aria-label="Buscar produtos"></label>
+          <button class="icon-button cart-button" data-action="cart" aria-label="Abrir sacola com ${cartCount()} ${cartCount() === 1 ? "item" : "itens"}"><svg class="cart-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h2l2.2 11.2h10.6L20 8H6"/><circle cx="9" cy="19" r="1.2"/><circle cx="17" cy="19" r="1.2"/></svg><span class="cart-count">${cartCount()}</span></button>
+          <button class="menu-toggle ${state.mobileMenuOpen ? "is-open" : ""}" data-action="mobile-menu" aria-controls="primary-navigation" aria-expanded="${state.mobileMenuOpen}" aria-label="${state.mobileMenuOpen ? "Fechar menu" : "Abrir menu"}"><span></span><span></span><span></span></button>
+        </div>
+      </div>
+    </header>
+    <main class="product-page">
+      <nav class="product-breadcrumb" aria-label="Trilha de navegação">
+        <a href="/" data-action="product-home">Início</a><span aria-hidden="true">/</span><a href="/#colecao" data-action="product-home-link">Produtos</a><span aria-hidden="true">/</span><span aria-current="page">${e(product.name)}</span>
+      </nav>
+      <section class="product-detail">
+        <div class="product-detail-gallery">
+          <div class="product-detail-stage">
+            <img class="product-main-image" id="product-main-image" src="${e(safeImage(images[0]))}" alt="${e(product.name)}" fetchpriority="high" decoding="async"/>
+            ${images.length > 1 ? `<span class="product-image-count" id="product-image-count">1 / ${images.length}</span>` : ""}
+          </div>
+          ${images.length > 1 ? `<div class="product-detail-thumbnails" aria-label="Fotos do produto">${images.map((image, index) => `<button class="product-detail-thumbnail ${index === 0 ? "selected" : ""}" data-action="product-image" data-index="${index}" aria-label="Ver foto ${index + 1} de ${e(product.name)}"><img src="${e(safeImage(image))}" alt="" loading="lazy" decoding="async"/></button>`).join("")}</div>` : ""}
+        </div>
+        <div class="product-detail-info">
+          <span class="eyebrow dark">${e(product.category)}</span>
+          <h1>${e(product.name)}</h1>
+          <p class="product-detail-description">${e(product.description)}</p>
+          <div class="product-detail-price">
+            ${product.compareAt && product.compareAt > product.price ? `<span class="old-price">${formatMoney(product.compareAt)}</span>` : ""}
+            <strong class="price">${formatMoney(product.price)}</strong>
+            ${discountPercent ? `<span class="discount-label">-${discountPercent}%</span>` : ""}
+          </div>
+          <p class="product-payment-note">${state.paymentConfigured ? "Pagamento via Pix pelo Mercado Pago. O valor final e as condições são apresentados no checkout." : e(state.paymentConfigurationMessage || "Pagamento via Pix pelo Mercado Pago.")}</p>
+          <div class="product-availability ${outOfStock ? "is-out-of-stock" : ""}" role="status">
+            <span class="stock-dot ${outOfStock ? "empty" : ""}" aria-hidden="true"></span>
+            <span>${outOfStock ? "Indisponível no momento" : `${product.stock} ${product.stock === 1 ? "unidade disponível" : "unidades disponíveis"}`}</span>
+          </div>
+          <div class="product-purchase-row">
+            <div class="product-quantity">
+              <button type="button" data-action="product-quantity" data-delta="-1" aria-label="Diminuir quantidade" ${outOfStock ? "disabled" : ""}>−</button>
+              <input id="product-quantity" class="product-quantity-value" type="number" min="1" max="${product.stock}" value="1" inputmode="numeric" aria-label="Quantidade" ${outOfStock ? "disabled" : ""}/>
+              <button type="button" data-action="product-quantity" data-delta="1" aria-label="Aumentar quantidade" ${outOfStock ? "disabled" : ""}>+</button>
+            </div>
+            <button class="button button-primary product-add-button" data-action="product-add" data-id="${e(product.id)}" ${outOfStock ? "disabled" : ""}>Adicionar à sacola</button>
+          </div>
+          <button class="button product-buy-button" data-action="product-buy" data-id="${e(product.id)}" ${outOfStock || !state.paymentConfigured ? "disabled" : ""}>${outOfStock ? "Produto indisponível" : state.paymentConfigured ? "Comprar agora" : "Pagamento indisponível"}</button>
+          <div class="product-purchase-information">
+            <article><span aria-hidden="true">✧</span><div><b>Pagamento</b><p>Pix via Mercado Pago. Parcelamento não disponível nesta loja.</p></div></article>
+            <article><span aria-hidden="true">◇</span><div><b>Entrega</b><p>Frete grátis durante a promoção. Consulte o prazo para seu CEP no checkout.</p></div></article>
+          </div>
+        </div>
+      </section>
+      <section class="product-description-section">
+        <span class="eyebrow dark">DETALHES DO PRODUTO</span><h2>Sobre este produto</h2><p>${e(product.description)}</p>
+      </section>
+      ${relatedProducts.length ? `<section class="related-products"><div class="section-heading"><div><span class="eyebrow dark">MAIS PARA DESCOBRIR</span><h2>Da categoria <em>${e(product.category)}</em></h2></div><a class="text-link" href="/#colecao" data-action="product-home-link">Ver coleção <span>→</span></a></div><div class="product-grid">${relatedProducts.map(productCard).join("")}</div></section>` : ""}
+    </main>
+    <footer class="product-page-footer"><a href="https://instagram.com/lojacasadenatal" target="_blank" rel="noreferrer">Instagram @lojacasadenatal ↗</a><a href="/#privacidade" data-action="product-home-link">Aviso de privacidade</a><button data-action="admin" class="footer-admin">Acesso administrativo</button></footer>
+    <div id="overlay-root"></div>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>`;
+  const mainImage = document.querySelector<HTMLImageElement>("#product-main-image");
+  mainImage?.addEventListener("error", () => mainImage.classList.add("image-failed"), { once: true });
+  document.querySelectorAll<HTMLImageElement>(".product-detail-thumbnail img").forEach((image) => {
+    image.addEventListener("error", () => image.classList.add("image-failed"), { once: true });
+  });
+}
+
+function renderProductNotFound() {
+  app.innerHTML = `<main class="product-not-found"><span class="eyebrow dark">CASA DE NATAL</span><h1>Produto não encontrado</h1><p>Este produto não está disponível no catálogo.</p><a class="button button-primary" href="/" data-action="product-home">Voltar à loja</a></main>`;
+  updateSeo();
+  document.title = "Produto não encontrado | Casa de Natal";
+  setMeta('meta[name="description"]', "name", "description", "Este produto não está disponível no catálogo da Casa de Natal.");
+  setMeta('meta[name="robots"]', "name", "robots", "noindex, nofollow");
+  document.head.querySelector('link[rel="canonical"]')?.remove();
+}
+
+function navigateToProduct(product: Product) {
+  state.mobileMenuOpen = false;
+  history.pushState(null, "", productUrl(product));
+  render();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function addProductToCart(product: Product, quantity: number) {
+  if (!Number.isInteger(quantity) || quantity < 1) return toast("Informe uma quantidade válida.", true);
+  if (product.stock < 1) return toast("Este produto está indisponível.", true);
+  const line = state.cart.find((item) => item.id === product.id);
+  if (line && line.quantity + quantity > product.stock) {
+    return toast("A quantidade solicitada ultrapassa o estoque disponível.", true);
+  }
+  if (line) line.quantity += quantity;
+  else state.cart.push({ id: product.id, quantity });
+  persistCart();
+  toast("Adicionado à sua sacola.");
+}
+
+function selectProductImage(product: Product, index: number) {
+  const images = product.images.length ? product.images : [product.image];
+  const selectedIndex = Math.max(0, Math.min(index, images.length - 1));
+  const mainImage = document.querySelector<HTMLImageElement>("#product-main-image");
+  if (mainImage) {
+    mainImage.src = safeImage(images[selectedIndex]);
+    mainImage.alt = `${product.name} — foto ${selectedIndex + 1}`;
+    mainImage.classList.remove("image-failed");
+  }
+  const count = document.querySelector<HTMLElement>("#product-image-count");
+  if (count) count.textContent = `${selectedIndex + 1} / ${images.length}`;
+  document.querySelectorAll<HTMLButtonElement>(".product-detail-thumbnail").forEach((button) => {
+    button.classList.toggle("selected", Number(button.dataset.index) === selectedIndex);
+  });
+}
+
 function render() {
+  const pathname = window.location.pathname.replace(/\/+$/, "") || "/";
+  if (pathname.startsWith("/produto/")) {
+    const product = productForCurrentRoute();
+    if (!product) {
+      renderProductNotFound();
+      return;
+    }
+    if (pathname !== productUrl(product)) history.replaceState(null, "", productUrl(product));
+    updateSeo(product);
+    renderProductPage(product);
+    return;
+  }
+  updateSeo();
   const filtered = state.products.filter((product) => {
     const categoryMatches = state.activeCategory === "Todos" || product.category === state.activeCategory;
     const searchMatches = `${product.name} ${product.description} ${product.category}`.toLowerCase().includes(state.search.toLowerCase());
     return categoryMatches && searchMatches;
   });
   app.innerHTML = `
-    <div class="announcement"><span>✦</span> Promoção de Natal: frete grátis em todos os pedidos <span>✦</span></div>
+    <div class="announcement"><span class="announcement-mark" aria-hidden="true">✦</span><span>Frete grátis na Promoção de Natal</span><span class="announcement-mark" aria-hidden="true">✦</span></div>
     <header class="site-header">
-      <a class="brand" href="#" data-action="home" aria-label="Casa de Natal, início">
-        <span class="brand-mark" aria-hidden="true">✳</span><span class="brand-name">casa <b>de natal</b><small>SEU NATAL COMEÇA AQUI</small></span>
-      </a>
-      <nav class="main-nav" aria-label="Navegação principal">
-        <a href="#colecao">Coleção</a><a href="#categorias">Categorias</a><a href="#como-comprar">Como comprar</a><a href="#ofertas">Ofertas</a><a href="#sobre">Nossa história</a>
-      </nav>
-      <div class="header-actions">
-        <label class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" placeholder="O que você procura?" value="${e(state.search)}" aria-label="Buscar produtos"></label>
-        <button class="icon-button admin-shortcut" data-action="admin" aria-label="Área administrativa" title="Área administrativa">♙</button>
-        <button class="icon-button cart-button" data-action="cart" aria-label="Abrir sacola">♧<span class="cart-count">${cartCount()}</span></button>
+      <div class="header-inner">
+        <a class="brand" href="#" data-action="home" aria-label="Casa de Natal, início">
+          <span class="brand-mark" aria-hidden="true"><span>✳</span></span><span class="brand-name">casa <b>de natal</b><small>DECORAÇÃO COM ENCANTO</small></span>
+        </a>
+        <nav class="main-nav ${state.mobileMenuOpen ? "is-open" : ""}" id="primary-navigation" aria-label="Navegação principal">
+          <a href="#colecao" data-action="mobile-nav">Coleção</a><a href="#colecao" data-action="mobile-nav">Categorias</a><a href="#colecao" data-action="mobile-nav">Como comprar</a><a href="#colecao" data-action="mobile-nav">Ofertas</a>
+        </nav>
+        <div class="header-actions">
+          <label class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" placeholder="Buscar produtos" value="${e(state.search)}" aria-label="Buscar produtos"></label>
+          <button class="icon-button admin-shortcut" data-action="admin" aria-label="Área administrativa" title="Área administrativa">♙</button>
+          <button class="icon-button cart-button" data-action="cart" aria-label="Abrir sacola com ${cartCount()} ${cartCount() === 1 ? "item" : "itens"}"><svg class="cart-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h2l2.2 11.2h10.6L20 8H6"/><circle cx="9" cy="19" r="1.2"/><circle cx="17" cy="19" r="1.2"/></svg><span class="cart-count">${cartCount()}</span></button>
+          <button class="menu-toggle ${state.mobileMenuOpen ? "is-open" : ""}" data-action="mobile-menu" aria-controls="primary-navigation" aria-expanded="${state.mobileMenuOpen}" aria-label="${state.mobileMenuOpen ? "Fechar menu" : "Abrir menu"}"><span></span><span></span><span></span></button>
+        </div>
       </div>
     </header>
     <main>
-      <section class="hero">
-        <div class="hero-copy"><span class="eyebrow"><span class="spark">✦</span> A magia mora nos detalhes</span>
-          <h1>O encanto do Natal<br/>começa <em>em casa.</em></h1>
-          <p>Encontre tudo para criar momentos inesquecíveis, celebrar tradições e vestir sua casa de alegria.</p>
-          <a class="hero-help-link" href="#como-comprar">Como funciona a compra? <span aria-hidden="true">→</span></a>
-          <a class="button button-light" href="#colecao">Descobrir coleção <span aria-hidden="true">→</span></a>
-          <div class="hero-footnote"><span>✴</span> Feito para celebrar junto</div>
-        </div>
-        <div class="hero-art" role="img" aria-label="Ambiente natalino acolhedor com árvore decorada">
-          <div class="hero-image"></div><div class="hero-stamp"><span>desde</span><strong>o primeiro<br/>brilho</strong><i>✦</i></div>
-          <div class="hero-caption">Um Natal com a sua cara <span>—</span> Casa de Natal</div>
-        </div>
-        <div class="hero-snow" aria-hidden="true">✦　·　✧　　· ✦　·　✧</div>
-      </section>
-      <section class="trust-strip" aria-label="Benefícios da loja">
-        <div><span class="trust-icon">♧</span><span><b>Entrega para todo o Brasil</b><small>Seu Natal chega até você</small></span></div>
-        <div><span class="trust-icon">♡</span><span><b>Escolhas cheias de carinho</b><small>Detalhes para guardar na memória</small></span></div>
-        <div><span class="trust-icon">✧</span><span><b>Compra protegida</b><small>Pagamento seguro via Mercado Pago</small></span></div>
-      <section class="how-to-section section-wrap" id="como-comprar">
-        <div class="section-heading"><div><span class="eyebrow dark">SIMPLES DO INÍCIO AO FIM</span><h2>Como comprar <em>na Casa de Natal</em></h2></div></div>
-        <ol class="how-to-grid">
-          <li><span>1</span><div><h3>Escolha seus favoritos</h3><p>Explore as categorias, abra os detalhes e confira fotos, descrição e preço de cada peça.</p></div></li>
-          <li><span>2</span><div><h3>Revise sua sacola</h3><p>Adicione produtos, ajuste as quantidades e confira o subtotal e o frete grátis antes de continuar.</p></div></li>
-          <li><span>3</span><div><h3>Informe a entrega e pague</h3><p>Preencha seus dados e pague com Pix pelo Mercado Pago. O pedido só aparece como pago depois da confirmação do provedor.</p></div></li>
-        </ol>
-        <p class="payment-method-disclosure">No momento, o checkout aceita Pix via Mercado Pago; cartão e outros meios não estão disponíveis.</p>
-      </section>
-      </section>
-      <section class="category-section section-wrap" id="categorias">
-        <div class="section-heading"><div><span class="eyebrow dark">ENCONTRE SEU ENCANTO</span><h2>Um Natal para <em>cada cantinho</em></h2></div>
-          <button class="text-link" data-action="category" data-category="Todos">Ver tudo <span>→</span></button></div>
-        <div class="category-grid">${state.categories.map((category, index) => `<button class="category-tile category-${index + 1}" data-action="category" data-category="${e(category)}">
-          <span class="category-symbol">${["♧", "✧", "☼", "❋", "♙", "✦", "♨", "♡"][index]}</span><span>${e(category)}</span><i>↗</i>
-        </button>`).join("")}</div>
-      </section>
       <section class="collection-section section-wrap" id="colecao">
-        <div class="section-heading collection-heading"><div><span class="eyebrow dark">ESCOLHIDOS COM CARINHO</span><h2>${state.activeCategory === "Todos" ? "Os queridinhos da temporada" : e(state.activeCategory)}</h2><p>Peças especiais para deixar sua casa no clima mais gostoso do ano.</p></div>
+        <div class="section-heading collection-heading"><div><span class="eyebrow dark">A CASA DE NATAL APRESENTA</span><h2>${state.activeCategory === "Todos" ? "Encontre seus favoritos" : e(state.activeCategory)}</h2><p>Explore os produtos, confira os detalhes e escolha o que combina com a sua celebração.</p></div>
           <div class="collection-controls"><select id="category-select" aria-label="Filtrar por categoria"><option>Todos</option>${state.categories.map((category) => `<option ${state.activeCategory === category ? "selected" : ""}>${e(category)}</option>`).join("")}</select><a class="text-link" href="#colecao">Ver coleção <span>→</span></a></div>
         </div>
         ${filtered.length ? `<div class="product-grid">${filtered.map(productCard).join("")}</div>` : `<div class="empty-state">Não encontramos produtos com esse filtro. <button class="text-link" data-action="category" data-category="Todos">Ver todos</button></div>`}
       </section>
-      <section class="offer-banner" id="ofertas"><div class="offer-decoration" aria-hidden="true">✦</div><div><span class="eyebrow">UM PRESENTE PARA VOCÊ</span><h2>O melhor do Natal<br/>tem um toque <em>especial.</em></h2><p>Use o cupom NATAL2026 no checkout e ganhe 20% de desconto, além de frete grátis.</p><a class="button button-light" href="#colecao">Escolher presentes <span>→</span></a></div><div class="offer-side"><span>✴</span><b>USE O CUPOM</b><strong>20<small>%</small></strong><i>NATAL2026</i></div></section>
-      <section class="story-section section-wrap" id="sobre"><div class="story-symbol" aria-hidden="true"><span>✳</span></div><div><span class="eyebrow dark">FEITO DE TRADIÇÃO E AFETO</span><h2>Mais do que decorar.<br/><em>É criar memórias.</em></h2><p>A Casa de Natal nasceu do amor por reunir pessoas, acender luzes e transformar pequenos momentos em grandes lembranças. Escolhemos cada detalhe para que o seu Natal tenha o calor de casa.</p><a class="text-link" href="https://instagram.com/lojacasadenatal" target="_blank" rel="noreferrer">Acompanhe <b>@lojacasadenatal</b> <span>↗</span></a></div></section>
     </main>
     <footer class="site-footer"><div class="footer-main">
       <div class="footer-brand"><a class="brand brand-footer" href="#" data-action="home"><span class="brand-mark">✳</span><span class="brand-name">casa <b>de natal</b><small>SEU NATAL COMEÇA AQUI</small></span></a><p>Seu Natal começa aqui!<br/>Detalhes cheios de afeto para celebrar.</p></div>
-      <div><h3>Explore</h3><a href="#colecao">Nossa coleção</a><a href="#categorias">Categorias</a><a href="#como-comprar">Como comprar</a><a href="#ofertas">Ofertas especiais</a></div>
+      <div><h3>Explore</h3><a href="#colecao">Nossa coleção</a><a href="#colecao">Categorias</a><a href="#colecao">Como comprar</a><a href="#colecao">Ofertas especiais</a></div>
       <div><h3>Atendimento</h3><a href="https://instagram.com/lojacasadenatal" target="_blank" rel="noreferrer">Fale com a gente no Instagram</a><a href="https://instagram.com/lojacasadenatal" target="_blank" rel="noreferrer">@lojacasadenatal</a></div>
       <div class="footer-news"><h3>Uma dose de encanto</h3><p>Novidades e inspiração para um Natal inesquecível.</p><a class="footer-instagram" href="https://instagram.com/lojacasadenatal" target="_blank" rel="noreferrer">Acompanhe nosso Instagram <span>↗</span></a></div>
     </div><details class="privacy-disclosure" id="privacidade"><summary>Aviso de Privacidade e LGPD</summary><p>Nome, e-mail, telefone, endereço/CEP e itens são utilizados para processar pedidos. Para novos pedidos, o CPF/CNPJ informado é enviado ao Mercado Pago para processar o Pix; dados bancários não são armazenados pela loja. Pedidos antigos podem continuar vinculados ao PagBank ou ao Mercado Pago. O CEP também é consultado no serviço público ViaCEP. Os dados dos pedidos são mantidos no banco da loja. Para dúvidas sobre pedidos e privacidade, <a href="https://instagram.com/lojacasadenatal" target="_blank" rel="noreferrer">fale com a Casa de Natal pelo Instagram</a>. A loja ainda precisa identificar o controlador dos dados e informar os prazos de retenção e eliminação, além de revisar este aviso para os fornecedores efetivamente contratados.</p></details><div class="footer-bottom"><span>© ${new Date().getFullYear()} Casa de Natal. Todos os direitos reservados.</span><span>Uma loja feita para celebrar ✦</span><button data-action="admin" class="footer-admin">Acesso administrativo</button></div></footer>
@@ -286,17 +492,44 @@ function toast(message: string, error = false) {
   window.setTimeout(() => element.classList.remove("visible"), 3200);
 }
 
-function showPanel(contents: string, mode = "modal") {
+function showPanel(contents: string, mode = "modal", panelClass = "") {
   const root = document.querySelector<HTMLDivElement>("#overlay-root")!;
-  root.innerHTML = `<div class="overlay ${mode === "drawer" ? "overlay-drawer" : ""}" data-action="close-overlay"><section class="${mode === "drawer" ? "cart-drawer" : "modal-card"}" role="dialog" aria-modal="true">${contents}</section></div>`;
+  root.innerHTML = `<div class="overlay ${mode === "drawer" ? "overlay-drawer" : ""}" data-action="close-overlay"><section class="${mode === "drawer" ? "cart-drawer" : "modal-card"} ${e(panelClass)}" role="dialog" aria-modal="true">${contents}</section></div>`;
   document.body.classList.add("has-overlay");
 }
 
 function closePanel() {
   if (pixPaymentPollTimer !== undefined) window.clearInterval(pixPaymentPollTimer);
   pixPaymentPollTimer = undefined;
-  document.querySelector("#overlay-root")!.innerHTML = "";
+  const root = document.querySelector<HTMLDivElement>("#overlay-root");
+  if (root) root.innerHTML = "";
   document.body.classList.remove("has-overlay");
+}
+
+const CHECKOUT_STEPS = ["Identificação", "Endereço", "Pedido", "Entrega", "Pix", "Confirmação"];
+
+function checkoutStepsMarkup(activeStep = 0) {
+  return `<ol class="checkout-steps" aria-label="Etapas do pedido">${CHECKOUT_STEPS.map((label, index) => {
+    const step = index + 1;
+    const classes = activeStep === step ? "is-current" : activeStep > step ? "is-complete" : "";
+    return `<li class="${classes}" ${activeStep === step ? 'aria-current="step"' : ""}><span>${String(step).padStart(2, "0")}</span><small>${label}</small></li>`;
+  }).join("")}</ol>`;
+}
+
+function checkoutStepHeading(step: number, title: string, id: string) {
+  return `<h3 class="checkout-section-title" id="${e(id)}"><span>${String(step).padStart(2, "0")}</span>${e(title)}</h3>`;
+}
+
+function checkoutOrderSummaryMarkup() {
+  const lines = state.cart.map((line) => ({ line, product: findProduct(line.id) })).filter((item) => item.product);
+  return `<section class="checkout-order-summary" aria-label="Resumo dos produtos">
+    <div class="checkout-order-summary-heading"><h4>Itens da sacola</h4><strong>${formatMoney(cartSubtotal())}</strong></div>
+    <ul>${lines.map(({ line, product }) => `<li>
+      <img src="${e(safeImage(product!.image))}" alt="${e(product!.name)}" loading="lazy" decoding="async"/>
+      <span class="checkout-summary-product"><b>${e(product!.name)}</b><small>${line.quantity} × ${formatMoney(product!.price)}</small></span>
+      <strong>${formatMoney(product!.price * line.quantity)}</strong>
+    </li>`).join("")}</ul>
+  </section>`;
 }
 
 function openProductGallery(productId: string, selectedIndex = 0) {
@@ -336,10 +569,10 @@ function selectGalleryImage(productId: string, index: number) {
 function openCart() {
   const lines = state.cart.map((line) => ({ product: findProduct(line.id), line })).filter((item) => item.product);
   const subtotal = cartSubtotal();
-  showPanel(`<div class="drawer-header"><div><span class="eyebrow dark">SUA SELEÇÃO</span><h2>Sacola <span>(${cartCount()})</span></h2></div><button class="close-button" data-action="close" aria-label="Fechar">×</button></div>
+  showPanel(`<div class="drawer-header"><div><span class="eyebrow dark">SUA SELEÇÃO</span><h2>Sacola <span>(${cartCount()})</span></h2></div><button class="close-button" data-action="close" aria-label="Fechar sacola">×</button></div>
     ${lines.length ? `<div class="free-shipping-note">✦ Frete grátis em todos os pedidos durante a Promoção de Natal.</div>` : ""}
-    ${lines.length ? `<div class="cart-lines">${lines.map(({ product, line }) => `<div class="cart-line"><img src="${e(safeImage(product!.image))}" alt="" /><div class="cart-line-info"><b>${e(product!.name)}</b><span>${formatMoney(product!.price)} cada</span><strong class="cart-line-subtotal">${formatMoney(product!.price * line.quantity)} no item</strong><div class="quantity-control"><button data-action="quantity" data-id="${e(product!.id)}" data-delta="-1" aria-label="Diminuir ${e(product!.name)}" ${line.quantity <= 1 ? "disabled" : ""}>−</button><span>${line.quantity}</span><button data-action="quantity" data-id="${e(product!.id)}" data-delta="1" aria-label="Aumentar ${e(product!.name)}" ${line.quantity >= product!.stock ? "disabled" : ""}>+</button></div></div><button class="remove-button" data-action="remove" data-id="${e(product!.id)}" aria-label="Remover ${e(product!.name)}">×</button></div>`).join("")}</div>
-    <div class="cart-summary"><div><span>Subtotal</span><b>${formatMoney(subtotal)}</b></div><div><span>Frete (Promoção de Natal)</span><b>Grátis</b></div><p>Frete grátis para todo o Brasil.</p><button class="button button-primary full-button" data-action="checkout">Continuar para entrega <span>→</span></button><div class="secure-note">${state.paymentConfigured ? "✧ Pagamento seguro pelo Mercado Pago" : `✧ ${e(state.paymentConfigurationMessage || "Configure o acesso ao Mercado Pago.")}`}</div></div>` :  `<div class="cart-empty"><span>♧</span><h3>Sua sacola está esperando magia</h3><p>Escolha seus favoritos para começar a preparar o Natal.</p><button class="button button-primary" data-action="close">Explorar a loja</button></div>`}`, "drawer");
+    ${lines.length ? `<div class="cart-lines">${lines.map(({ product, line }) => `<article class="cart-line"><img src="${e(safeImage(product!.image))}" alt="${e(product!.name)}" loading="lazy" decoding="async"/><div class="cart-line-info"><b>${e(product!.name)}</b><span>${formatMoney(product!.price)} cada</span><strong class="cart-line-subtotal">Subtotal: ${formatMoney(product!.price * line.quantity)}</strong><div class="quantity-control" aria-label="Quantidade de ${e(product!.name)}"><button data-action="quantity" data-id="${e(product!.id)}" data-delta="-1" aria-label="Diminuir ${e(product!.name)}" ${line.quantity <= 1 ? "disabled" : ""}>−</button><span>${line.quantity}</span><button data-action="quantity" data-id="${e(product!.id)}" data-delta="1" aria-label="Aumentar ${e(product!.name)}" ${line.quantity >= product!.stock ? "disabled" : ""}>+</button></div></div><button class="remove-button" data-action="remove" data-id="${e(product!.id)}" aria-label="Remover ${e(product!.name)} da sacola">×</button></article>`).join("")}</div>
+    <div class="cart-summary"><div><span>Subtotal dos produtos</span><b>${formatMoney(subtotal)}</b></div><div><span>Frete (Promoção de Natal)</span><b>Grátis</b></div><div class="cart-grand-total"><span>Total</span><strong>${formatMoney(subtotal)}</strong></div><p>Condição de frete confirmada no checkout.</p><button class="button button-primary full-button" data-action="checkout">Continuar para entrega <span>→</span></button><button class="cart-continue-button" data-action="close">Continuar comprando</button><div class="secure-note">${state.paymentConfigured ? "✧ Pagamento via Pix pelo Mercado Pago" : `✧ ${e(state.paymentConfigurationMessage || "Configure o acesso ao Mercado Pago.")}`}</div></div>` :  `<div class="cart-empty"><span aria-hidden="true">♧</span><h3>Sua sacola está vazia</h3><p>Explore a coleção e adicione seus produtos favoritos para continuar.</p><button class="button button-primary" data-action="close">Continuar comprando</button></div>`}`, "drawer");
 }
 
 function openCheckout() {
@@ -352,19 +585,39 @@ function openCheckout() {
   lastCepLookup = "";
   closePanel();
   const subtotal = cartSubtotal();
-  showPanel(`<div class="modal-heading"><div><span class="eyebrow dark">QUASE LÁ</span><h2>Finalizar pedido</h2></div><button class="close-button" data-action="close" aria-label="Fechar">×</button></div>
+  showPanel(`<div class="modal-heading"><div><span class="eyebrow dark">QUASE LÁ</span><h2>Finalizar pedido</h2></div><button class="close-button" data-action="close" aria-label="Fechar checkout">×</button></div>
+    ${checkoutStepsMarkup()}
     <div class="checkout-disclaimer">${state.paymentConfigured ? "Pague com <b>Pix dentro da Casa de Natal</b>. O QR Code será gerado pelo Mercado Pago para este pedido." : `O checkout está indisponível: ${e(state.paymentConfigurationMessage || "configure o acesso ao Mercado Pago.")} Nenhum pedido ou pagamento será criado.`} Aproveite o frete grátis de Natal!</div>
     <form id="checkout-form" class="checkout-form">
-      <h3>Seus dados</h3><p class="required-fields-note">Campos marcados com * são obrigatórios. Celular e complemento são opcionais.</p><div class="form-grid"><label>Nome completo *<input name="name" autocomplete="name" required maxlength="120"/></label><label>E-mail *<input name="email" type="email" autocomplete="email" required maxlength="160"/></label><label>CPF ou CNPJ *<input name="taxId" inputmode="numeric" autocomplete="off" required minlength="11" maxlength="14" pattern="\\d{11}|\\d{14}" placeholder="Somente números"/></label><label>Celular (opcional)<input name="phone" type="tel" autocomplete="tel" maxlength="30" placeholder="(11) 99999-9999"/></label><label>CEP *<input name="cep" inputmode="numeric" autocomplete="postal-code" maxlength="9" placeholder="00000-000" required/><small id="cep-status" class="field-hint">Digite seu CEP para preencher o endereço automaticamente.</small></label>
-      <label class="span-two">Endereço *<input name="street" autocomplete="street-address" required maxlength="120"/></label><label>Número *<input name="number" required maxlength="20"/></label><label>Complemento (opcional)<input name="complement" maxlength="80"/></label><label>Bairro *<input name="district" required maxlength="100"/></label><label>Cidade *<input name="city" autocomplete="address-level2" required maxlength="100"/></label><label>Estado (UF) *<input name="state" autocomplete="address-level1" required minlength="2" maxlength="2"/></label></div>
-      <div id="shipping-options" class="shipping-options">${shippingOptionsMarkup()}</div>
-      <h3>Pagamento seguro</h3><div class="payment-provider-note"><span>✦</span><p><b>Pix via Mercado Pago</b><small>QR Code dinâmico e código copia e cola exclusivos para este pedido. O pagamento é confirmado automaticamente pelo Mercado Pago.</small></p></div>
+      <section class="checkout-section" aria-labelledby="checkout-identification-heading">
+        ${checkoutStepHeading(1, "Identificação do cliente", "checkout-identification-heading")}
+        <p class="required-fields-note">Campos marcados com * são obrigatórios. Celular e complemento são opcionais.</p>
+        <div class="form-grid"><label>Nome completo *<input name="name" autocomplete="name" required maxlength="120"/></label><label>E-mail *<input name="email" type="email" autocomplete="email" required maxlength="160"/></label><label>CPF ou CNPJ *<input name="taxId" inputmode="numeric" autocomplete="off" required minlength="11" maxlength="14" pattern="\\d{11}|\\d{14}" placeholder="Somente números"/></label><label>Celular (opcional)<input name="phone" type="tel" autocomplete="tel" maxlength="30" placeholder="(11) 99999-9999"/></label></div>
+      </section>
+      <section class="checkout-section" aria-labelledby="checkout-address-heading">
+        ${checkoutStepHeading(2, "Endereço e CEP", "checkout-address-heading")}
+        <div class="form-grid"><label class="span-two">CEP *<input name="cep" inputmode="numeric" autocomplete="postal-code" maxlength="9" placeholder="00000-000" required/><small id="cep-status" class="field-hint">Digite seu CEP para preencher o endereço automaticamente.</small></label>
+        <label class="span-two">Endereço *<input name="street" autocomplete="street-address" required maxlength="120"/></label><label>Número *<input name="number" required maxlength="20"/></label><label>Complemento (opcional)<input name="complement" maxlength="80"/></label><label>Bairro *<input name="district" required maxlength="100"/></label><label>Cidade *<input name="city" autocomplete="address-level2" required maxlength="100"/></label><label>Estado (UF) *<input name="state" autocomplete="address-level1" required minlength="2" maxlength="2"/></label></div>
+      </section>
+      <section class="checkout-section" aria-labelledby="checkout-summary-heading">
+        ${checkoutStepHeading(3, "Resumo dos produtos", "checkout-summary-heading")}
+        ${checkoutOrderSummaryMarkup()}
+      </section>
+      <section class="checkout-section" aria-labelledby="checkout-delivery-heading">
+        ${checkoutStepHeading(4, "Frete e entrega", "checkout-delivery-heading")}
+        <div id="shipping-options" class="shipping-options">${shippingOptionsMarkup()}</div>
+      </section>
+      <section class="checkout-section" aria-labelledby="checkout-payment-heading">
+        ${checkoutStepHeading(5, "Pagamento via Pix", "checkout-payment-heading")}
+        <div class="payment-provider-note"><span aria-hidden="true">✦</span><p><b>Pix via Mercado Pago</b><small>O QR Code e o código copia e cola são gerados para este pedido. O status será atualizado após a confirmação do provedor.</small></p></div>
+      </section>
       <div class="coupon-box"><label for="coupon-code">Cupom de desconto</label><div><input id="coupon-code" value="${e(state.couponCode)}" placeholder="Digite seu cupom" autocomplete="off"/><button type="button" class="outline-button" data-action="apply-coupon">Aplicar</button></div><p id="coupon-message" class="field-hint">Use <b>NATAL2026</b> e ganhe 20% de desconto.</p></div>
       <div class="checkout-total"><span>Produtos</span><b>${formatMoney(subtotal)}</b><span id="discount-label">${state.couponCode ? `Cupom ${e(state.couponCode)}` : "Desconto"}</span><b id="checkout-discount">-${formatMoney(0)}</b><span>Frete (Promoção de Natal)</span><b id="checkout-shipping">Grátis</b><strong>Total estimado</strong><strong id="checkout-total">${formatMoney(subtotal)}</strong></div>
       <details class="checkout-privacy"><summary>Como usamos seus dados</summary><p>Usamos nome, contato, endereço e itens do pedido para atendimento e entrega. O CPF/CNPJ é enviado ao Mercado Pago para processar o pagamento Pix e não é armazenado pela loja. O CEP informado é consultado no serviço público ViaCEP. Dados de pagamento são processados pelo Mercado Pago, sem armazenamento pela loja. Antes da operação comercial, a loja precisa definir seu canal de privacidade, prazos de retenção e política completa.</p></details>
       <label class="privacy-ack"><input type="checkbox" name="privacyAcknowledged" value="true" required/><span>* Li o aviso de privacidade e estou ciente do uso dos meus dados para processar este pedido.</span></label>
-      <button class="button button-primary full-button" type="submit" ${state.paymentConfigured ? "" : "disabled"}>${state.paymentConfigured ? "Continuar para pagar" : "Configuração de teste pendente"} <span>→</span></button>
-    </form>`);
+      <div class="checkout-confirmation-note"><b>06 · Confirmação do pedido</b><span>Após continuar, você verá o QR Code Pix e poderá acompanhar o status do pagamento.</span></div>
+      <button class="button button-primary full-button checkout-submit" type="submit" ${state.paymentConfigured ? "" : "disabled"}>${state.paymentConfigured ? "Confirmar e gerar Pix" : "Pagamento indisponível"} <span aria-hidden="true">→</span></button>
+    </form>`, "modal", "checkout-panel");
 }
 
 function shippingOptionsMarkup() {
@@ -429,11 +682,161 @@ function renderAdmin() {
     ${content}`);
 }
 
+function adminProductRowsMarkup(products: Product[]) {
+  const search = state.adminProductSearch.trim().toLocaleLowerCase("pt-BR");
+  const filteredProducts = products.filter((product) =>
+    !search || `${product.name} ${product.category} ${product.id}`.toLocaleLowerCase("pt-BR").includes(search)
+  );
+  return filteredProducts.map((product) => `<article class="admin-product-row"><img src="${e(safeImage(product.image))}" alt=""/><div class="admin-product-detail"><b>${e(product.name)}</b><small>${e(product.category)}</small></div><span class="admin-product-price">${formatMoney(product.price)}${product.compareAt !== null && product.compareAt > product.price ? `<del>${formatMoney(product.compareAt)}</del>` : ""}</span><span class="${product.stock < 4 ? "low-stock" : ""}">${product.stock} un.</span><span class="admin-product-status ${product.active ? "is-active" : "is-inactive"}">${product.active ? "Ativo" : "Inativo"}</span><button class="outline-button" data-action="edit-product" data-id="${e(product.id)}">Editar</button><button class="outline-button admin-archive-button" data-action="archive-product" data-id="${e(product.id)}">Excluir</button></article>`).join("") || `<p class="empty-state">${search ? "Nenhum produto corresponde à pesquisa." : "Nenhum produto cadastrado."}</p>`;
+}
+
 function adminProductsMarkup(products: Product[]) {
   const edit = state.editingProduct;
   return `<div class="admin-content"><div class="admin-section-heading"><div><h3>Catálogo</h3><p>${products.length} produtos cadastrados</p></div><button class="button button-primary" data-action="new-product">+ Novo produto</button></div>
-    ${edit ? `<form id="product-form" class="product-admin-form"><input type="hidden" name="id" value="${e(edit.id)}"/><label>Nome<input name="name" required maxlength="100" value="${e(edit.name)}"/></label><label>Categoria<select name="category" required>${state.categories.map((category) => `<option ${edit.category === category ? "selected" : ""}>${e(category)}</option>`).join("")}</select></label><label>Preço (R$)<input name="price" type="text" inputmode="decimal" autocomplete="off" required value="${formatPriceInput(edit.price)}"/></label><label>Preço anterior (R$)<input name="compareAt" type="text" inputmode="decimal" autocomplete="off" value="${formatPriceInput(edit.compareAt)}"/></label><label>Estoque<input name="stock" type="number" min="0" step="1" required value="${edit.stock}"/></label><label>Selo<input name="badge" maxlength="30" value="${e(edit.badge)}"/></label><label class="span-two">Descrição<input name="description" required maxlength="500" value="${e(edit.description)}"/></label><label class="span-two">Fotos (uma URL segura por linha)<textarea name="images" rows="4" required>${e((edit.images.length ? edit.images : [edit.image]).join("\n"))}</textarea></label><div class="admin-form-actions"><button type="button" class="outline-button" data-action="cancel-product">Cancelar</button><button class="button button-primary" type="submit">Salvar produto</button></div></form>` : ""}
-    <div class="admin-product-list">${products.map((product) => `<article class="admin-product-row"><img src="${e(safeImage(product.image))}" alt=""/><div><b>${e(product.name)}</b><small>${e(product.category)}</small></div><span>${formatMoney(product.price)}</span><span class="${product.stock < 4 ? "low-stock" : ""}">${product.stock} un.</span><button class="outline-button" data-action="edit-product" data-id="${e(product.id)}">Editar</button></article>`).join("") || `<p class="empty-state">Nenhum produto cadastrado.</p>`}</div></div>`;
+    ${edit ? `<form id="product-form" class="product-admin-form"><input type="hidden" name="id" value="${e(edit.id)}"/><label>Nome<input name="name" required maxlength="100" value="${e(edit.name)}"/></label><label>Categoria<select name="category" required>${state.categories.map((category) => `<option ${edit.category === category ? "selected" : ""}>${e(category)}</option>`).join("")}</select></label><label>Preço atual (R$)<input name="price" type="text" inputmode="decimal" autocomplete="off" required value="${formatPriceInput(edit.price)}"/></label><label>Preço anterior (opcional)<input name="compareAt" type="text" inputmode="decimal" autocomplete="off" value="${formatPriceInput(edit.compareAt)}"/></label><label>Estoque<input name="stock" type="number" min="0" step="1" required value="${edit.stock}"/></label><label>Selo<input name="badge" maxlength="30" value="${e(edit.badge)}"/></label><label class="span-two">Descrição<textarea name="description" required maxlength="500" rows="3">${e(edit.description)}</textarea></label><label class="product-active-toggle"><input name="active" type="checkbox" ${edit.active ? "checked" : ""}/> Anúncio ativo</label><section class="span-two product-image-field"><h4>Fotografias</h4><div class="product-image-dropzone" data-product-image-dropzone><p>Arraste as imagens até aqui ou selecione arquivos JPG, PNG ou WEBP (máximo 4 MB cada e 12 por produto).</p><button class="outline-button" type="button" data-action="choose-product-images">Selecionar fotografias</button><input id="product-image-files" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" multiple hidden/></div><div class="product-image-list" id="product-image-list">${productImageDraftMarkup()}</div></section><div class="admin-form-actions"><button type="button" class="outline-button" data-action="cancel-product">Cancelar</button><button class="button button-primary" type="submit">Salvar produto</button></div></form>` : ""}
+    <label class="admin-product-search">Pesquisar produtos<input id="admin-product-search" type="search" value="${e(state.adminProductSearch)}" placeholder="Nome, categoria ou código"/></label>
+    <div class="admin-product-list">${adminProductRowsMarkup(products)}</div></div>`;
+}
+
+function productImageDraftMarkup() {
+  if (!adminProductImages.length) return `<p class="empty-state">Adicione pelo menos uma fotografia para salvar o produto.</p>`;
+  return adminProductImages.map((image, index) => {
+    const source = image.file ? image.previewUrl : safeImage(image.url);
+    const status = image.error || (image.uploading
+      ? `Enviando ${image.progress}%`
+      : image.file
+        ? "Aguardando envio"
+        : "Salva no armazenamento");
+    return `<article class="product-image-draft"><img src="${e(source)}" alt="Prévia da fotografia ${index + 1}"/><div><b>${index === 0 ? "Imagem principal" : `Fotografia ${index + 1}`}</b>${image.file ? `<progress data-image-progress="${e(image.key)}" max="100" value="${image.progress}"></progress>` : ""}<small data-image-status="${e(image.key)}">${e(status)}</small></div><div class="product-image-actions"><button type="button" class="outline-button" data-action="main-product-image" data-image-key="${e(image.key)}" ${index === 0 ? "disabled" : ""}>Principal</button><button type="button" class="outline-button" data-action="remove-product-image" data-image-key="${e(image.key)}" ${image.uploading ? "disabled" : ""}>Remover</button></div></article>`;
+  }).join("");
+}
+
+function renderProductImageDrafts() {
+  const list = document.querySelector<HTMLElement>("#product-image-list");
+  if (list) list.innerHTML = productImageDraftMarkup();
+}
+
+function clearAdminProductImages() {
+  for (const image of adminProductImages) {
+    image.xhr?.abort();
+    if (image.previewUrl.startsWith("blob:")) URL.revokeObjectURL(image.previewUrl);
+  }
+  adminProductImages = [];
+}
+
+function loadAdminProductImages(product: Product | null) {
+  clearAdminProductImages();
+  const images = product ? (product.images.length ? product.images : [product.image]) : [];
+  adminProductImages = images.map((url) => ({
+    key: `product-image-${++nextProductImageKey}`,
+    url,
+    previewUrl: url,
+    file: null,
+    progress: 100,
+    uploading: false,
+    error: ""
+  }));
+}
+
+function imageContentType(file: File) {
+  const extension = file.name.split(".").pop()?.toLowerCase();
+  const expected = extension === "jpg" || extension === "jpeg" ? "image/jpeg"
+    : extension === "png" ? "image/png"
+      : extension === "webp" ? "image/webp"
+        : "";
+  return expected && (!file.type || file.type.toLowerCase() === expected) ? expected : "";
+}
+
+function queueProductImages(files: FileList | File[]) {
+  const remaining = 12 - adminProductImages.length;
+  if (remaining <= 0) {
+    toast("Cada produto pode ter no máximo 12 fotografias.", true);
+    return;
+  }
+  const candidates = Array.from(files);
+  let invalidCount = 0;
+  for (const file of candidates.slice(0, remaining)) {
+    if (!imageContentType(file) || file.size === 0 || file.size > 4 * 1024 * 1024) {
+      invalidCount++;
+      continue;
+    }
+    const previewUrl = URL.createObjectURL(file);
+    adminProductImages.push({
+      key: `product-image-${++nextProductImageKey}`,
+      url: "",
+      previewUrl,
+      file,
+      progress: 0,
+      uploading: false,
+      error: ""
+    });
+  }
+  if (candidates.length > remaining) toast("Cada produto pode ter no máximo 12 fotografias.", true);
+  if (invalidCount) toast("Alguns arquivos foram ignorados. Use JPG, JPEG, PNG ou WEBP de até 4 MB.", true);
+  renderProductImageDrafts();
+}
+
+function uploadProductImage(image: ProductImageDraft) {
+  if (image.url) return Promise.resolve(image.url);
+  const file = image.file;
+  if (!file) return Promise.reject(new Error("Selecione novamente a fotografia que falhou no envio."));
+  return new Promise<string>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    image.xhr = xhr;
+    image.uploading = true;
+    image.error = "";
+    const status = () => document.querySelector<HTMLElement>(`[data-image-status="${CSS.escape(image.key)}"]`);
+    const progress = () => document.querySelector<HTMLProgressElement>(`[data-image-progress="${CSS.escape(image.key)}"]`);
+    xhr.open("POST", "/api/admin/product-images");
+    xhr.setRequestHeader("Content-Type", imageContentType(file));
+    xhr.upload.addEventListener("progress", (event) => {
+      if (!event.lengthComputable) return;
+      image.progress = Math.round(event.loaded / event.total * 100);
+      if (progress()) progress()!.value = image.progress;
+      if (status()) status()!.textContent = `Enviando ${image.progress}%`;
+    });
+    xhr.addEventListener("load", () => {
+      image.uploading = false;
+      image.xhr = undefined;
+      let result: { url?: string; error?: string };
+      try {
+        result = JSON.parse(xhr.responseText) as { url?: string; error?: string };
+      } catch {
+        image.error = "Resposta inválida do servidor.";
+        renderProductImageDrafts();
+        reject(new Error(image.error));
+        return;
+      }
+      if (xhr.status < 200 || xhr.status >= 300 || !result.url) {
+        image.error = result.error || "Não foi possível enviar a fotografia.";
+        renderProductImageDrafts();
+        reject(new Error(image.error));
+        return;
+      }
+      image.url = result.url;
+      image.file = null;
+      image.progress = 100;
+      if (image.previewUrl.startsWith("blob:")) URL.revokeObjectURL(image.previewUrl);
+      image.previewUrl = result.url;
+      renderProductImageDrafts();
+      resolve(result.url);
+    });
+    xhr.addEventListener("error", () => {
+      image.uploading = false;
+      image.xhr = undefined;
+      image.error = "Falha de conexão ao enviar a fotografia.";
+      renderProductImageDrafts();
+      reject(new Error(image.error));
+    });
+    xhr.addEventListener("abort", () => {
+      image.uploading = false;
+      image.xhr = undefined;
+      image.error = "Envio cancelado.";
+      renderProductImageDrafts();
+      reject(new Error(image.error));
+    });
+    xhr.send(file);
+  });
 }
 
 function paymentStatusLabel(status = "pending") {
@@ -454,18 +857,20 @@ function paymentStatusLabel(status = "pending") {
 
 function showPixPayment(order: { id: string; total: number }, pix: { qrCode: string; qrCodeBase64: string; expiresAt: string }) {
   const expiresAt = new Date(pix.expiresAt);
-  showPanel(`<div class="modal-heading"><div><span class="eyebrow dark">PAGAMENTO PIX</span><h2>Finalize seu pedido</h2></div><button class="close-button" data-action="close" aria-label="Fechar">×</button></div>
+  showPanel(`${checkoutStepsMarkup(5)}
+    <div class="modal-heading"><div><span class="eyebrow dark">PAGAMENTO PIX</span><h2>Finalize seu pedido</h2></div><button class="close-button" data-action="close" aria-label="Fechar pagamento">×</button></div>
     <div class="pix-payment">
-      <p class="pix-payment-instructions">Escaneie o QR Code com o aplicativo do seu banco ou copie o código Pix abaixo. A aprovação pode levar alguns instantes.</p>
+      <div class="pix-total-highlight"><span>Valor exato do pedido</span><strong>${formatMoney(order.total)}</strong></div>
+      <p class="pix-payment-instructions">Abra o app do seu banco, escolha pagar com Pix e escaneie o QR Code. Confira o valor antes de confirmar. A aprovação pode levar alguns instantes.</p>
       <img class="pix-qr-image" src="data:image/png;base64,${e(pix.qrCodeBase64)}" alt="QR Code Pix do pedido ${e(order.id)}"/>
-      <div class="checkout-total"><span>Pedido</span><b>${e(order.id)}</b><strong>Valor exato</strong><strong>${formatMoney(order.total)}</strong></div>
+      <div class="pix-order-reference"><span>Pedido</span><b>${e(order.id)}</b></div>
       <label class="pix-copy-label" for="pix-copy-code">Pix copia e cola</label>
       <textarea id="pix-copy-code" class="pix-copy-code" readonly>${e(pix.qrCode)}</textarea>
       <button class="outline-button pix-copy-button" data-action="pix-copy">Copiar código Pix</button>
       <p class="pix-expiration">Válido até ${e(Number.isNaN(expiresAt.getTime()) ? `o vencimento informado pelo Mercado Pago` : expiresAt.toLocaleString("pt-BR"))}.</p>
-      <p id="pix-payment-status" class="payment-status" role="status" aria-live="polite"><b>Aguardando pagamento.</b> Esta tela será atualizada automaticamente.</p>
+      <p id="pix-payment-status" class="payment-status pix-status-pending" role="status" aria-live="polite"><span aria-hidden="true">◷</span><span><b>Aguardando pagamento.</b> Esta tela será atualizada automaticamente.</span></p>
     </div>
-    <button class="button button-primary full-button" data-action="pix-check" data-order-id="${e(order.id)}">Verificar pagamento</button>`);
+    <button class="button button-primary full-button" data-action="pix-check" data-order-id="${e(order.id)}">Verificar pagamento</button>`, "modal", "checkout-panel");
   pixPaymentPollTimer = window.setInterval(() => void refreshPixPayment(order.id), 5000);
 }
 
@@ -501,7 +906,7 @@ async function showPixPaymentResult(orderId: string, paymentStatus: string, tota
       console.error("Não foi possível atualizar o catálogo após a aprovação do Pix.", error);
     }
   }
-  showPanel(`<div class="order-confirmation"><span class="confirmation-icon">${approved ? "✦" : "◷"}</span><span class="eyebrow dark">${approved ? "PAGAMENTO CONFIRMADO" : failed ? "PAGAMENTO NÃO APROVADO" : "STATUS DO PAGAMENTO"}</span><h2>${title}</h2><p>Pedido <b>${e(orderId)}</b></p><div class="checkout-total"><span>Status</span><b>${e(paymentStatusLabel(paymentStatus))}</b><strong>Total</strong><strong>${formatMoney(total)}</strong></div><div class="checkout-disclaimer">${message}</div><button class="button button-primary" data-action="close">Voltar à loja</button></div>`);
+  showPanel(`${checkoutStepsMarkup(6)}<div class="order-confirmation"><span class="confirmation-icon">${approved ? "✦" : "◷"}</span><span class="eyebrow dark">${approved ? "PAGAMENTO CONFIRMADO" : failed ? "PAGAMENTO NÃO APROVADO" : "STATUS DO PAGAMENTO"}</span><h2>${title}</h2><p>Pedido <b>${e(orderId)}</b></p><div class="checkout-total"><span>Status</span><b>${e(paymentStatusLabel(paymentStatus))}</b><strong>Total</strong><strong>${formatMoney(total)}</strong></div><div class="checkout-disclaimer">${message}</div><button class="button button-primary" data-action="close">Voltar à loja</button></div>`, "modal", "checkout-panel");
 }
 
 async function refreshPixPayment(orderId: string) {
@@ -524,7 +929,7 @@ async function showMercadoPagoReturn(orderId: string, paymentId: string) {
   const validOrderId = /^CN-[A-Z0-9-]{8,40}$/.test(orderId);
   const validPaymentId = /^\d+$/.test(paymentId);
   if (!validOrderId || !validPaymentId) {
-    showPanel(`<div class="order-confirmation"><span class="confirmation-icon">✦</span><h2>Pagamento não confirmado</h2><p>Volte à loja e consulte o status do pedido no Mercado Pago.</p><button class="button button-primary" data-action="close">Voltar à loja</button></div>`);
+    showPanel(`<div class="order-confirmation">${checkoutStepsMarkup(6)}<span class="confirmation-icon">✦</span><h2>Pagamento não confirmado</h2><p>Volte à loja e consulte o status do pedido no Mercado Pago.</p><button class="button button-primary" data-action="close">Voltar à loja</button></div>`, "modal", "checkout-panel");
     return;
   }
 
@@ -548,9 +953,9 @@ async function showMercadoPagoReturn(orderId: string, paymentId: string) {
     const data = await api<StoreData>("/api/store");
     state.products = data.products;
     render();
-    showPanel(`<div class="order-confirmation"><span class="confirmation-icon">${approved ? "✦" : "◷"}</span><span class="eyebrow dark">${approved ? "PAGAMENTO CONFIRMADO" : failed ? "PAGAMENTO NÃO APROVADO" : "STATUS DO PAGAMENTO"}</span><h2>${title}</h2><p>Pedido <b>${e(result.orderId)}</b></p><div class="checkout-total"><span>Status</span><b>${e(paymentStatusLabel(result.paymentStatus))}</b><strong>Total</strong><strong>${formatMoney(result.total)}</strong></div><div class="checkout-disclaimer">${message}</div>${!approved && !failed ? `<button class="outline-button" data-action="payment-check" data-order-id="${e(orderId)}" data-payment-id="${e(paymentId)}">Verificar novamente</button>` : ""} <button class="button button-primary" data-action="close">Voltar à loja</button></div>`);
+    showPanel(`${checkoutStepsMarkup(6)}<div class="order-confirmation"><span class="confirmation-icon">${approved ? "✦" : "◷"}</span><span class="eyebrow dark">${approved ? "PAGAMENTO CONFIRMADO" : failed ? "PAGAMENTO NÃO APROVADO" : "STATUS DO PAGAMENTO"}</span><h2>${title}</h2><p>Pedido <b>${e(result.orderId)}</b></p><div class="checkout-total"><span>Status</span><b>${e(paymentStatusLabel(result.paymentStatus))}</b><strong>Total</strong><strong>${formatMoney(result.total)}</strong></div><div class="checkout-disclaimer">${message}</div>${!approved && !failed ? `<button class="outline-button" data-action="payment-check" data-order-id="${e(orderId)}" data-payment-id="${e(paymentId)}">Verificar novamente</button>` : ""} <button class="button button-primary" data-action="close">Voltar à loja</button></div>`, "modal", "checkout-panel");
   } catch (error) {
-    showPanel(`<div class="order-confirmation"><span class="confirmation-icon">◷</span><h2>Confirmação pendente</h2><p>${e(error instanceof Error ? error.message : "Não foi possível consultar o Mercado Pago.")}</p><button class="outline-button" data-action="payment-check" data-order-id="${e(orderId)}" data-payment-id="${e(paymentId)}">Tentar novamente</button> <button class="button button-primary" data-action="close">Voltar à loja</button></div>`);
+    showPanel(`${checkoutStepsMarkup(6)}<div class="order-confirmation"><span class="confirmation-icon">◷</span><h2>Confirmação pendente</h2><p>${e(error instanceof Error ? error.message : "Não foi possível consultar o Mercado Pago.")}</p><button class="outline-button" data-action="payment-check" data-order-id="${e(orderId)}" data-payment-id="${e(paymentId)}">Tentar novamente</button> <button class="button button-primary" data-action="close">Voltar à loja</button></div>`, "modal", "checkout-panel");
   }
 }
 
@@ -577,6 +982,47 @@ app.addEventListener("click", async (event) => {
   const id = actionElement.dataset.id;
   if (action === "close-overlay" && target.closest(".modal-card, .cart-drawer")) return;
   try {
+    if (action === "product-page" || action === "product-related") {
+      event.preventDefault();
+      const product = findProduct(id || "");
+      if (product) navigateToProduct(product);
+      return;
+    }
+    if (action === "product-home") {
+      event.preventDefault();
+      state.mobileMenuOpen = false;
+      history.pushState(null, "", "/");
+      render();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+    if (action === "product-home-link") {
+      event.preventDefault();
+      const destination = new URL(actionElement.getAttribute("href") || "/", window.location.href);
+      const leavingProductPage = window.location.pathname.startsWith("/produto/");
+      history.pushState(null, "", `${destination.pathname}${destination.hash}`);
+      state.mobileMenuOpen = false;
+      if (leavingProductPage) render();
+      window.requestAnimationFrame(() => {
+        if (destination.hash) document.querySelector(destination.hash)?.scrollIntoView({ behavior: "smooth" });
+        else window.scrollTo({ top: 0, behavior: "smooth" });
+      });
+      return;
+    }
+    if (action === "mobile-menu") {
+      state.mobileMenuOpen = !state.mobileMenuOpen;
+      render();
+      document.querySelector<HTMLButtonElement>(".menu-toggle")?.focus();
+      return;
+    }
+    if (action === "mobile-nav") {
+      state.mobileMenuOpen = false;
+      document.querySelector("#primary-navigation")?.classList.remove("is-open");
+      const menuToggle = document.querySelector<HTMLButtonElement>(".menu-toggle");
+      menuToggle?.classList.remove("is-open");
+      menuToggle?.setAttribute("aria-expanded", "false");
+      menuToggle?.setAttribute("aria-label", "Abrir menu");
+    }
     if (action === "home") { event.preventDefault(); window.scrollTo({ top: 0, behavior: "smooth" }); }
     if (action === "add" || action === "quick-add") {
       const product = findProduct(id || "");
@@ -586,6 +1032,29 @@ app.addEventListener("click", async (event) => {
       if (line) line.quantity++; else state.cart.push({ id: product.id, quantity: 1 });
       persistCart(); toast("Adicionado à sua sacola ✦");
     }
+    if (action === "product-image") {
+      const product = productForCurrentRoute();
+      if (product) selectProductImage(product, Number(actionElement.dataset.index));
+    }
+    if (action === "product-quantity") {
+      const product = productForCurrentRoute();
+      const input = document.querySelector<HTMLInputElement>("#product-quantity");
+      if (!product || !input || product.stock < 1) return;
+      const current = Math.max(1, Number(input.value) || 1);
+      const next = Math.max(1, Math.min(product.stock, current + Number(actionElement.dataset.delta || 0)));
+      input.value = String(next);
+    }
+    if (action === "product-add" || action === "product-buy") {
+      const product = findProduct(id || "");
+      if (!product) return toast("Este produto não está disponível.", true);
+      if (action === "product-buy" && !state.paymentConfigured) {
+        return toast(state.paymentConfigurationMessage || "O pagamento está temporariamente indisponível.", true);
+      }
+      const quantity = Number(document.querySelector<HTMLInputElement>("#product-quantity")?.value || "1");
+      const previousCart = cartSignature();
+      addProductToCart(product, quantity);
+      if (action === "product-buy" && cartSignature() !== previousCart) openCheckout();
+    }
     if (action === "product-gallery") openProductGallery(id || "");
     if (action === "gallery-image") selectGalleryImage(id || "", Number(actionElement.dataset.index));
     if (action === "gallery-step") {
@@ -593,7 +1062,13 @@ app.addEventListener("click", async (event) => {
       selectGalleryImage(id || "", currentIndex + Number(actionElement.dataset.delta || 0));
     }
     if (action === "cart") openCart();
-    if (action === "close" || action === "close-overlay") closePanel();
+    if (action === "close" || action === "close-overlay") {
+      if (state.editingProduct) {
+        state.editingProduct = null;
+        clearAdminProductImages();
+      }
+      closePanel();
+    }
     if (action === "remove") { state.cart = state.cart.filter((line) => line.id !== id); persistCart(); openCart(); }
     if (action === "quantity") {
       const line = state.cart.find((item) => item.id === id);
@@ -617,6 +1092,14 @@ app.addEventListener("click", async (event) => {
       if (!code) return toast("O código Pix não está disponível.", true);
       if (!navigator.clipboard?.writeText) return toast("Seu navegador não permite copiar automaticamente o código Pix.", true);
       await navigator.clipboard.writeText(code);
+      actionElement.textContent = "Código Pix copiado";
+      actionElement.classList.add("is-copied");
+      window.setTimeout(() => {
+        if (actionElement.isConnected) {
+          actionElement.textContent = "Copiar código Pix";
+          actionElement.classList.remove("is-copied");
+        }
+      }, 2500);
       toast("Código Pix copiado.");
     }
     if (action === "category") {
@@ -628,20 +1111,71 @@ app.addEventListener("click", async (event) => {
     if (action === "admin-tab") {
       state.adminTab = actionElement.dataset.tab as typeof state.adminTab;
       state.editingProduct = null;
+      clearAdminProductImages();
       renderAdmin();
     }
     if (action === "new-product") {
       state.editingProduct = { id: "", name: "", category: state.categories[0], description: "", price: 0, compareAt: null, stock: 0, image: "", images: [], active: true, badge: "" };
+      loadAdminProductImages(null);
       renderAdmin();
     }
     if (action === "edit-product") {
       const product = state.adminData?.products.find((item) => item.id === id);
-      if (product) { state.editingProduct = { ...product }; renderAdmin(); }
+      if (product) {
+        state.editingProduct = { ...product };
+        loadAdminProductImages(product);
+        renderAdmin();
+      }
     }
-    if (action === "cancel-product") { state.editingProduct = null; renderAdmin(); }
+    if (action === "cancel-product") {
+      state.editingProduct = null;
+      clearAdminProductImages();
+      renderAdmin();
+    }
+    if (action === "choose-product-images") {
+      document.querySelector<HTMLInputElement>("#product-image-files")?.click();
+    }
+    if (action === "main-product-image") {
+      const index = adminProductImages.findIndex((image) => image.key === actionElement.dataset.imageKey);
+      if (index > 0) {
+        adminProductImages.unshift(...adminProductImages.splice(index, 1));
+        renderProductImageDrafts();
+      }
+    }
+    if (action === "remove-product-image") {
+      const index = adminProductImages.findIndex((image) => image.key === actionElement.dataset.imageKey);
+      if (index >= 0 && !adminProductImages[index].uploading) {
+        const [removed] = adminProductImages.splice(index, 1);
+        if (removed.previewUrl.startsWith("blob:")) URL.revokeObjectURL(removed.previewUrl);
+        renderProductImageDrafts();
+      }
+    }
+    if (action === "archive-product") {
+      const product = state.adminData?.products.find((item) => item.id === id);
+      if (!product) return;
+      const confirmed = window.confirm(
+        `Excluir "${product.name}" da vitrine? O produto será arquivado; pedidos e registros financeiros serão preservados.`
+      );
+      if (!confirmed) return;
+      await api(`/api/admin/products/${encodeURIComponent(product.id)}`, { method: "DELETE" });
+      const [store, adminData] = await Promise.all([
+        api<StoreData>("/api/store"),
+        api<AdminData>("/api/admin/data")
+      ]);
+      state.products = store.products;
+      state.adminData = adminData;
+      render();
+      renderAdmin();
+      toast("Produto arquivado e removido da vitrine.");
+    }
     if (action === "admin-logout") {
       await api("/api/admin/logout", { method: "POST", body: "{}" });
-      state.adminAuthenticated = false; state.adminData = null; closePanel(); toast("Sessão encerrada.");
+      state.adminAuthenticated = false;
+      state.adminData = null;
+      state.editingProduct = null;
+      clearAdminProductImages();
+      closePanel();
+      toast("Sessão encerrada.");
     }
     if (action === "tracking-save" && id) {
       const trackingCode = document.querySelector<HTMLInputElement>(`#tracking-${CSS.escape(id)}`)?.value || "";
@@ -675,6 +1209,20 @@ app.addEventListener("click", async (event) => {
 
 app.addEventListener("change", async (event) => {
   const target = event.target as HTMLInputElement | HTMLSelectElement;
+  if (target instanceof HTMLInputElement && target.id === "product-image-files") {
+    if (target.files) queueProductImages(target.files);
+    target.value = "";
+    return;
+  }
+  if (target.id === "product-quantity") {
+    const product = productForCurrentRoute();
+    if (product) {
+      const quantity = Number(target.value);
+      const bounded = Math.max(1, Math.min(product.stock, Number.isFinite(quantity) ? Math.floor(quantity) : 1));
+      if (quantity !== bounded) toast(`Quantidade ajustada ao estoque disponível (${product.stock}).`, true);
+      target.value = String(bounded);
+    }
+  }
   if (target.id === "category-select") {
     state.activeCategory = target.value;
     render();
@@ -701,6 +1249,11 @@ app.addEventListener("change", async (event) => {
 
 app.addEventListener("input", (event) => {
   const target = event.target as HTMLInputElement;
+  if (target.id === "admin-product-search") {
+    state.adminProductSearch = target.value;
+    const list = document.querySelector<HTMLElement>(".admin-product-list");
+    if (list) list.innerHTML = adminProductRowsMarkup(state.adminData?.products || []);
+  }
   if (target.id === "search-input") {
     state.search = target.value;
     const cursor = target.selectionStart;
@@ -748,11 +1301,48 @@ app.addEventListener("input", (event) => {
   }
 });
 
+app.addEventListener("dragover", (event) => {
+  const target = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-product-image-dropzone]") : null;
+  if (!target) return;
+  event.preventDefault();
+  target.classList.add("is-dragging");
+});
+
+app.addEventListener("dragleave", (event) => {
+  const target = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-product-image-dropzone]") : null;
+  if (target && (!event.relatedTarget || !target.contains(event.relatedTarget as Node))) {
+    target.classList.remove("is-dragging");
+  }
+});
+
+app.addEventListener("drop", (event) => {
+  const target = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-product-image-dropzone]") : null;
+  if (!target) return;
+  event.preventDefault();
+  target.classList.remove("is-dragging");
+  if (event.dataTransfer?.files) queueProductImages(event.dataTransfer.files);
+});
+
 app.addEventListener("keydown", (event) => {
   const target = event.target as HTMLInputElement;
+  if (event.key === "Escape" && state.mobileMenuOpen) {
+    state.mobileMenuOpen = false;
+    render();
+    document.querySelector<HTMLButtonElement>(".menu-toggle")?.focus();
+    return;
+  }
   if (target.id === "coupon-code" && event.key === "Enter") {
     event.preventDefault();
     document.querySelector<HTMLButtonElement>('[data-action="apply-coupon"]')?.click();
+  }
+  if (target.id === "search-input" && event.key === "Enter") {
+    event.preventDefault();
+    if (window.location.pathname !== "/") {
+      history.pushState(null, "", "/#colecao");
+      state.mobileMenuOpen = false;
+      render();
+    }
+    window.requestAnimationFrame(() => document.querySelector("#colecao")?.scrollIntoView({ behavior: "smooth" }));
   }
 });
 
@@ -791,8 +1381,8 @@ app.addEventListener("submit", async (event) => {
     if (formId === "product-form") {
       if (submittingProductForms.has(form)) return;
       submittingProductForms.add(form);
-      const submitButton = form.querySelector<HTMLButtonElement>('button[type="submit"]');
-      if (submitButton) submitButton.disabled = true;
+      const formButtons = Array.from(form.querySelectorAll<HTMLButtonElement>("button"));
+      formButtons.forEach((button) => { button.disabled = true; });
       form.setAttribute("aria-busy", "true");
       try {
         const values = Object.fromEntries(new FormData(form).entries());
@@ -802,8 +1392,23 @@ app.addEventListener("submit", async (event) => {
           toast("Informe preços válidos. Use vírgula ou ponto para os centavos.", true);
           return;
         }
-        const images = String(values.images || "").split(/\r?\n/).map((image) => image.trim()).filter(Boolean);
-        const product = { ...values, id: String(values.id || ""), image: images[0] || "", images, active: true, price, compareAt, stock: Number(values.stock) };
+        if (adminProductImages.length < 1 || adminProductImages.length > 12) {
+          toast("Adicione de 1 a 12 fotografias ao produto.", true);
+          return;
+        }
+        for (const image of adminProductImages) await uploadProductImage(image);
+        const images = adminProductImages.map((image) => image.url);
+        const active = form.querySelector<HTMLInputElement>('input[name="active"]')?.checked ?? false;
+        const product = {
+          ...values,
+          id: String(values.id || ""),
+          image: images[0] || "",
+          images,
+          active,
+          price,
+          compareAt,
+          stock: Number(values.stock)
+        };
         const saved = await api<{ product: Product }>("/api/admin/products", { method: "POST", body: JSON.stringify(product) });
         if (Math.round(saved.product.price * 100) !== Math.round(price * 100)) {
           throw new Error("O servidor não confirmou o preço informado. Tente novamente.");
@@ -819,6 +1424,7 @@ app.addEventListener("submit", async (event) => {
         }
         state.products = store.products;
         state.adminData = adminData;
+        clearAdminProductImages();
         state.editingProduct = null;
         render();
         renderAdmin();
@@ -826,7 +1432,9 @@ app.addEventListener("submit", async (event) => {
       } finally {
         submittingProductForms.delete(form);
         form.removeAttribute("aria-busy");
-        if (submitButton?.isConnected) submitButton.disabled = false;
+        formButtons.forEach((button) => {
+          if (button.isConnected) button.disabled = false;
+        });
       }
     }
     if (formId === "checkout-form") {
@@ -834,7 +1442,12 @@ app.addEventListener("submit", async (event) => {
       const shipping = state.shippingOptions[state.selectedShipping];
       const submitButton = form.querySelector<HTMLButtonElement>('button[type="submit"]');
       if (submitButton?.disabled) return;
-      if (submitButton) submitButton.disabled = true;
+      const submitLabel = submitButton?.innerHTML || "";
+      if (submitButton) {
+        submitButton.disabled = true;
+        submitButton.innerHTML = '<span class="checkout-spinner" aria-hidden="true"></span> Processando pedido…';
+        submitButton.setAttribute("aria-busy", "true");
+      }
       try {
         const result = await api<{
           order: { id: string; status: string; paymentStatus: string; subtotal: number; discount: number; shipping: number; total: number; couponCode: string | null; provider: string };
@@ -856,6 +1469,7 @@ app.addEventListener("submit", async (event) => {
           state.shippingOptions = [];
           localStorage.removeItem("casa-cart");
           clearCheckoutAttempt();
+          updateCartIndicators();
           await showPixPaymentResult(result.order.id, result.order.paymentStatus, result.order.total, result.order.provider);
           return;
         }
@@ -866,7 +1480,7 @@ app.addEventListener("submit", async (event) => {
         }
         if (!result.pix) {
           clearCheckoutAttempt();
-          showPanel(`<div class="order-confirmation"><span class="confirmation-icon">◷</span><h2>Pagamento em atualização</h2><p>Pedido <b>${e(result.order.id)}</b></p><p id="pix-payment-status" class="payment-status">${e(paymentStatusLabel(result.order.paymentStatus))}</p><button class="outline-button" data-action="pix-check" data-order-id="${e(result.order.id)}">Verificar pagamento</button> <button class="button button-primary" data-action="close">Voltar à loja</button></div>`);
+          showPanel(`${checkoutStepsMarkup(6)}<div class="order-confirmation"><span class="confirmation-icon">◷</span><h2>Pagamento em atualização</h2><p>Pedido <b>${e(result.order.id)}</b></p><p id="pix-payment-status" class="payment-status">${e(paymentStatusLabel(result.order.paymentStatus))}</p><button class="outline-button" data-action="pix-check" data-order-id="${e(result.order.id)}">Verificar pagamento</button> <button class="button button-primary" data-action="close">Voltar à loja</button></div>`, "modal", "checkout-panel");
           pixPaymentPollTimer = window.setInterval(() => void refreshPixPayment(result.order.id), 5000);
           return;
         }
@@ -874,14 +1488,31 @@ app.addEventListener("submit", async (event) => {
         state.shippingOptions = [];
         localStorage.removeItem("casa-cart");
         clearCheckoutAttempt();
+        updateCartIndicators();
         showPixPayment(result.order, result.pix);
       } catch (error) {
-        if (submitButton) submitButton.disabled = false;
+        if (submitButton) {
+          submitButton.disabled = false;
+          submitButton.innerHTML = submitLabel;
+          submitButton.removeAttribute("aria-busy");
+        }
         throw error;
       }
     }
   } catch (error) {
     toast(error instanceof Error ? error.message : "Não foi possível concluir a solicitação.", true);
+  }
+});
+
+window.addEventListener("popstate", () => {
+  state.mobileMenuOpen = false;
+  closePanel();
+  render();
+  if (window.location.hash) {
+    window.requestAnimationFrame(() => {
+      const targetId = window.location.hash.slice(1);
+      document.getElementById(targetId)?.scrollIntoView();
+    });
   }
 });
 

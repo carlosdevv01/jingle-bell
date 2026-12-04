@@ -99,6 +99,12 @@ class ProductAdminPool extends SharedAuthPool {
 
   async query(sql, values = []) {
     const statement = String(sql).replace(/\s+/g, " ").trim();
+    if (statement.startsWith("UPDATE products SET active = FALSE")) {
+      const product = this.products.get(values[0]);
+      if (!product) return { rowCount: 0, rows: [] };
+      product.active = false;
+      return { rowCount: 1, rows: [product] };
+    }
     if (statement.startsWith("INSERT INTO products")) {
       this.productUpsertCalls += 1;
       if (this.failProductUpsert) throw new Error("Synthetic product persistence failure.");
@@ -478,17 +484,74 @@ test("admin product API creates products and persists edits without losing uncha
     else process.env.VERCEL = previousVercel;
   });
   const pool = new ProductAdminPool();
-  const application = await createApplication({ pool, assertDatabase: false });
+  const storedBlobs = new Map();
+  const uploadProductImage = async (pathname, body, options) => {
+    assert.equal(options.access, "public");
+    const url = `https://blob.example.com/${pathname}`;
+    storedBlobs.set(url, Buffer.from(await body.arrayBuffer()));
+    return { url };
+  };
+  const application = await createApplication({ pool, assertDatabase: false, uploadProductImage });
   t.after(() => application.close());
 
   const unauthorized = await call(application, "POST", "/api/admin/products", { body: {} });
   assert.equal(unauthorized.status, 401);
+  const unauthorizedArchive = await call(application, "DELETE", "/api/admin/products/sem-acesso");
+  assert.equal(unauthorizedArchive.status, 401);
+  const unauthorizedImage = await call(application, "POST", "/api/admin/product-images", {
+    body: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    headers: { "content-type": "image/png" }
+  });
+  assert.equal(unauthorizedImage.status, 401);
 
   const setup = await call(application, "POST", "/api/admin/setup", {
     body: { email: "admin@example.com", password: "a-secure-test-password" }
   });
   assert.equal(setup.status, 201);
   const cookie = setup.headers["set-cookie"].match(/casa_admin=([a-f\d]{64})/i)[0];
+  const uploadedImages = [];
+  for (const [type, bytes] of [
+    ["image/png", [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]],
+    ["image/jpeg", [0xff, 0xd8, 0xff, 1]],
+    ["image/webp", [0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]]
+  ]) {
+    const imageUpload = await call(application, "POST", "/api/admin/product-images", {
+      cookie,
+      body: Buffer.from(bytes),
+      headers: { "content-type": type, "content-length": String(bytes.length), origin: "http://localhost" }
+    });
+    assert.equal(imageUpload.status, 201);
+    assert.match(imageUpload.body.url, /^https:\/\/blob\.example\.com\/product-images\/[a-f\d]{32}\.(png|jpg|webp)$/);
+    uploadedImages.push(imageUpload.body.url);
+  }
+  assert.equal(storedBlobs.size, 3);
+
+  const invalidImage = await call(application, "POST", "/api/admin/product-images", {
+    cookie,
+    body: Buffer.from("not an image"),
+    headers: { "content-type": "image/png", origin: "http://localhost" }
+  });
+  assert.equal(invalidImage.status, 415);
+  const mismatchedImage = await call(application, "POST", "/api/admin/product-images", {
+    cookie,
+    body: Buffer.from([0xff, 0xd8, 0xff]),
+    headers: { "content-type": "image/svg+xml", origin: "http://localhost" }
+  });
+  assert.equal(mismatchedImage.status, 415);
+  const crossOriginImage = await call(application, "POST", "/api/admin/product-images", {
+    cookie,
+    body: Buffer.from([0xff, 0xd8, 0xff]),
+    headers: { "content-type": "image/jpeg", origin: "https://attacker.example" }
+  });
+  assert.equal(crossOriginImage.status, 403);
+  const oversizedImage = await call(application, "POST", "/api/admin/product-images", {
+    cookie,
+    body: Buffer.alloc(4 * 1024 * 1024 + 1),
+    headers: { "content-type": "image/png", "content-length": String(4 * 1024 * 1024 + 1), origin: "http://localhost" }
+  });
+  assert.equal(oversizedImage.status, 413);
+  assert.equal(storedBlobs.size, 3);
+
   const newProduct = {
     id: "",
     name: "Produto de teste",
@@ -497,8 +560,8 @@ test("admin product API creates products and persists edits without losing uncha
     price: 99.99,
     compareAt: null,
     stock: 7,
-    image: "/images/test-product.webp",
-    images: ["/images/test-product.webp"],
+    image: uploadedImages[0],
+    images: uploadedImages,
     active: true,
     badge: ""
   };
@@ -510,7 +573,13 @@ test("admin product API creates products and persists edits without losing uncha
 
   const edited = await call(application, "POST", "/api/admin/products", {
     cookie,
-    body: { ...newProduct, id: created.body.product.id, price: 129.5 }
+    body: {
+      ...newProduct,
+      id: created.body.product.id,
+      image: uploadedImages[1],
+      images: uploadedImages.slice(1),
+      price: 129.5
+    }
   });
   assert.equal(edited.status, 200);
   assert.equal(edited.body.product.id, created.body.product.id);
@@ -518,19 +587,58 @@ test("admin product API creates products and persists edits without losing uncha
   assert.equal(edited.body.product.name, newProduct.name);
   assert.equal(edited.body.product.description, newProduct.description);
   assert.equal(edited.body.product.stock, newProduct.stock);
+  assert.deepEqual(edited.body.product.images, uploadedImages.slice(1));
 
   const adminData = await call(application, "GET", "/api/admin/data", { cookie });
   assert.equal(adminData.status, 200);
   assert.equal(adminData.body.products.find((product) => product.id === created.body.product.id).price, 129.5);
+  assert.equal(adminData.body.products.find((product) => product.id === created.body.product.id).images.length, 2);
   const store = await call(application, "GET", "/api/store");
   assert.equal(store.status, 200);
   assert.equal(store.body.products.find((product) => product.id === created.body.product.id).price, 129.5);
+  assert.equal(store.body.products.find((product) => product.id === created.body.product.id).images.length, 2);
+  const deactivated = await call(application, "POST", "/api/admin/products", {
+    cookie,
+    body: {
+      ...newProduct,
+      id: created.body.product.id,
+      image: uploadedImages[1],
+      images: uploadedImages.slice(1),
+      price: 129.5,
+      active: false
+    }
+  });
+  assert.equal(deactivated.body.product.active, false);
+  const hiddenProduct = await call(application, "GET", "/api/store");
+  assert.equal(hiddenProduct.body.products.some((product) => product.id === created.body.product.id), false);
+  const inactiveAdminProduct = await call(application, "GET", "/api/admin/data", { cookie });
+  assert.equal(inactiveAdminProduct.body.products.find((product) => product.id === created.body.product.id).active, false);
+  const reactivated = await call(application, "POST", "/api/admin/products", {
+    cookie,
+    body: { ...deactivated.body.product, active: true }
+  });
+  assert.equal(reactivated.body.product.active, true);
+  const restartedApplication = await createApplication({ pool, assertDatabase: false, uploadProductImage });
+  t.after(() => restartedApplication.close());
+  const afterRestart = await call(restartedApplication, "GET", "/api/store");
+  const restartedProduct = afterRestart.body.products.find((product) => product.id === created.body.product.id);
+  assert.deepEqual(restartedProduct.images, uploadedImages.slice(1));
+  assert.ok(restartedProduct.images.every((url) => storedBlobs.has(url)));
 
   const invalid = await call(application, "POST", "/api/admin/products", {
     cookie,
     body: { ...newProduct, price: -1 }
   });
   assert.equal(invalid.status, 400);
+  assert.equal(pool.products.size, 1);
+  const tooManyImages = await call(application, "POST", "/api/admin/products", {
+    cookie,
+    body: {
+      ...newProduct,
+      images: Array.from({ length: 13 }, (_, index) => `https://blob.example.com/images/${index}.png`)
+    }
+  });
+  assert.equal(tooManyImages.status, 400);
   assert.equal(pool.products.size, 1);
 
   const malformedJson = await call(application, "POST", "/api/admin/products", {
@@ -555,7 +663,48 @@ test("admin product API creates products and persists edits without losing uncha
   assert.equal(persistenceFailure.status, 500);
   assert.deepEqual(persistenceFailure.body, { error: "Não foi possível concluir a solicitação." });
   assert.equal(pool.products.get(created.body.product.id).price, "129.5");
-  assert.equal(pool.productUpsertCalls, 3);
+  assert.equal(pool.productUpsertCalls, 5);
+
+  const archived = await call(application, "DELETE", `/api/admin/products/${created.body.product.id}`, {
+    cookie,
+    headers: { origin: "http://localhost" }
+  });
+  assert.equal(archived.status, 200);
+  assert.equal(archived.body.product.active, false);
+  assert.equal(pool.products.size, 1);
+  const publicAfterArchive = await call(application, "GET", "/api/store");
+  assert.equal(publicAfterArchive.body.products.some((product) => product.id === created.body.product.id), false);
+  const publicAfterArchiveRestart = await call(restartedApplication, "GET", "/api/store");
+  assert.equal(publicAfterArchiveRestart.body.products.some((product) => product.id === created.body.product.id), false);
+  const adminAfterArchive = await call(application, "GET", "/api/admin/data", { cookie });
+  assert.equal(adminAfterArchive.body.products.find((product) => product.id === created.body.product.id).active, false);
+  assert.equal(storedBlobs.size, 3);
+});
+
+test("admin image uploads fail explicitly when Vercel Blob is not configured", async (t) => {
+  const keys = ["BLOB_READ_WRITE_TOKEN", "BLOB_STORE_ID", "VERCEL_OIDC_TOKEN"];
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  for (const key of keys) delete process.env[key];
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  const application = await createApplication({ pool: new SharedAuthPool(), assertDatabase: false });
+  t.after(() => application.close());
+  const setup = await call(application, "POST", "/api/admin/setup", {
+    body: { email: "admin@example.com", password: "a-secure-test-password" }
+  });
+  const cookie = setup.headers["set-cookie"].match(/casa_admin=([a-f\d]{64})/i)[0];
+  const result = await call(application, "POST", "/api/admin/product-images", {
+    cookie,
+    body: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    headers: { "content-type": "image/png", origin: "http://localhost" }
+  });
+  assert.equal(result.status, 503);
+  assert.match(result.body.error, /armazenamento de fotografias não está configurado/);
 });
 
 test("Cron handler rejects missing secrets and accepts an authenticated empty batch", async (t) => {

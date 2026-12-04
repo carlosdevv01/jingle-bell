@@ -269,7 +269,7 @@ export async function getAdmin(pool) {
 
 export async function getAdminData(pool) {
   const [products, orderRows, customerRows] = await Promise.all([
-    getProducts(pool, { activeOnly: true }),
+    getProducts(pool),
     pool.query(`SELECT ${orderColumns} FROM orders ORDER BY created_at DESC`),
     pool.query("SELECT email, name, phone FROM customers ORDER BY email")
   ]);
@@ -434,6 +434,18 @@ export async function upsertProduct(pool, product) {
     ]
   );
   return mapProduct(result.rows[0]);
+}
+
+export async function archiveProduct(pool, productId) {
+  const result = await pool.query(
+    `UPDATE products
+     SET active = FALSE
+     WHERE id = $1
+     RETURNING id, name, category, description, price, compare_at, stock,
+               image, badge, images_json, active`,
+    [productId]
+  );
+  return result.rows[0] ? mapProduct(result.rows[0]) : null;
 }
 
 export async function reserveCheckout(pool, order) {

@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { put as putBlob } from "@vercel/blob";
 import {
   createMercadoPagoPixPayment,
   fetchMercadoPagoPayment,
@@ -51,6 +52,7 @@ import {
   scheduleMercadoPagoRecovery,
   saveMercadoPagoPayment,
   updateOrderStatus,
+  archiveProduct,
   upsertProduct
 } from "./postgres-store.mjs";
 
@@ -64,14 +66,26 @@ const categories = [
 export async function createApplication({
   pool: suppliedPool,
   assertDatabase = true,
-  localWorkers = false
+  localWorkers = false,
+  uploadProductImage: suppliedImageUploader
 } = {}) {
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const pendingOrderCheckouts = new Map();
 const sessionDuration = 8 * 60 * 60 * 1000;
 const database = suppliedPool || createPostgresPool();
+const imageUploader = suppliedImageUploader || putBlob;
+const imageStorageConfigured = Boolean(suppliedImageUploader) || Boolean(
+  (process.env.VERCEL_OIDC_TOKEN && process.env.BLOB_STORE_ID) ||
+  process.env.BLOB_READ_WRITE_TOKEN
+);
 if (assertDatabase) await assertRuntimeDatabase(database);
 const dummySalt = randomBytes(16);
+const maximumProductImageSize = 4 * 1024 * 1024;
+const productImageTypes = {
+  "image/jpeg": { extension: "jpg", matches: (image) => image.length >= 3 && image[0] === 0xff && image[1] === 0xd8 && image[2] === 0xff },
+  "image/png": { extension: "png", matches: (image) => image.length >= 8 && image.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) },
+  "image/webp": { extension: "webp", matches: (image) => image.length >= 12 && image.toString("ascii", 0, 4) === "RIFF" && image.toString("ascii", 8, 12) === "WEBP" }
+};
 
 class RequestError extends Error {
   constructor(status, message) {
@@ -95,7 +109,7 @@ function setSecurityHeaders(response) {
   response.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
   response.setHeader(
     "Content-Security-Policy",
-    "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data:; connect-src 'self' https://viacep.com.br"
+    "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data: blob:; connect-src 'self' https://viacep.com.br"
   );
   if (process.env.NODE_ENV === "production" || process.env.VERCEL === "1") {
     response.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
@@ -199,6 +213,24 @@ async function bodyBuffer(request) {
   return Buffer.concat(chunks);
 }
 
+async function productImageBuffer(request) {
+  const declaredLength = Number(request.headers["content-length"]);
+  if (Number.isFinite(declaredLength) && declaredLength > maximumProductImageSize) {
+    throw new RequestError(413, "Cada fotografia pode ter no máximo 4 MB.");
+  }
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of request) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    length += bytes.length;
+    if (length > maximumProductImageSize) {
+      throw new RequestError(413, "Cada fotografia pode ter no máximo 4 MB.");
+    }
+    chunks.push(bytes);
+  }
+  return Buffer.concat(chunks);
+}
+
 async function bodyJson(request) {
   const raw = (await bodyBuffer(request)).toString("utf8");
   try {
@@ -212,7 +244,7 @@ function safeProduct(product) {
   const imageCandidates = Array.isArray(product.images) ? product.images : [product.image];
   const images = [...new Set(imageCandidates
     .map((image) => String(image || "").trim().slice(0, 1000))
-    .filter(Boolean))].slice(0, 12);
+    .filter(Boolean))].slice(0, 13);
   return {
     id: String(product.id || ""),
     name: String(product.name || "").trim().slice(0, 100),
@@ -223,7 +255,7 @@ function safeProduct(product) {
     stock: Number(product.stock),
     image: images[0] || String(product.image || "").trim().slice(0, 1000),
     images,
-    active: product.active !== false,
+    active: product.active === undefined ? true : product.active === true,
     badge: String(product.badge || "").trim().slice(0, 30)
   };
 }
@@ -240,7 +272,8 @@ function validProduct(product) {
     (product.compareAt === null || (Number.isFinite(product.compareAt) && product.compareAt >= 0)) &&
     Number.isInteger(product.stock) && product.stock >= 0 &&
     product.images.length > 0 && product.images.length <= 12 &&
-    product.images.every(validImage) && product.image === product.images[0];
+    product.images.every(validImage) && product.image === product.images[0] &&
+    typeof product.active === "boolean";
 }
 
 const mercadoPagoWebhookWorker = createMercadoPagoWebhookWorker({
@@ -450,10 +483,48 @@ async function handleApi(request, response, url) {
 
   if (route.startsWith("/api/admin/")) {
     if (!await isAdmin(request, response)) return json(response, 401, { error: "Entre na administração para continuar." });
+    if (
+      (method === "POST" && ["/api/admin/products", "/api/admin/product-images"].includes(route) ||
+       method === "DELETE" && route.startsWith("/api/admin/products/")) &&
+      !requireSameOrigin(request)
+    ) {
+      return json(response, 403, { error: "A origem da solicitação administrativa é inválida." });
+    }
     if (method === "GET" && route === "/api/admin/data") {
       const data = await getAdminData(database);
       const orders = data.orders.map(({ paymentQrCode: _qrCode, paymentQrCodeBase64: _qrCodeBase64, paymentExpiresAt: _expiresAt, ...order }) => order);
       return json(response, 200, { ...data, orders });
+    }
+    if (method === "POST" && route === "/api/admin/product-images") {
+      if (!imageStorageConfigured) {
+        return json(response, 503, { error: "O armazenamento de fotografias não está configurado no servidor." });
+      }
+      const contentType = String(request.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
+      const imageType = productImageTypes[contentType];
+      if (!imageType) {
+        return json(response, 415, { error: "Formato inválido. Envie JPG, JPEG, PNG ou WEBP." });
+      }
+      const image = await productImageBuffer(request);
+      if (!image.length) return json(response, 400, { error: "Selecione uma fotografia válida." });
+      if (!imageType.matches(image)) {
+        return json(response, 415, { error: "O conteúdo do arquivo não corresponde a uma imagem JPG, PNG ou WEBP válida." });
+      }
+      const pathname = `product-images/${randomBytes(16).toString("hex")}.${imageType.extension}`;
+      const uploaded = await imageUploader(pathname, new Blob([image], { type: contentType }), {
+        access: "public",
+        contentType,
+        addRandomSuffix: false
+      });
+      let imageUrl;
+      try {
+        imageUrl = new URL(uploaded.url);
+      } catch {
+        throw new RequestError(502, "O armazenamento não retornou uma URL válida para a fotografia.");
+      }
+      if (imageUrl.protocol !== "https:") {
+        throw new RequestError(502, "O armazenamento não retornou uma URL segura para a fotografia.");
+      }
+      return json(response, 201, { url: imageUrl.href });
     }
     if (method === "POST" && route === "/api/admin/products") {
       const body = await bodyJson(request);
@@ -464,6 +535,13 @@ async function handleApi(request, response, url) {
       if (!validProduct(product)) return json(response, 400, { error: "Confira nome, categoria, preço, estoque e foto do produto." });
       if (!product.id) product.id = `produto-${randomBytes(6).toString("hex")}`;
       return json(response, 200, { product: await upsertProduct(database, product) });
+    }
+    if (method === "DELETE" && route.startsWith("/api/admin/products/")) {
+      const id = decodeURIComponent(route.slice("/api/admin/products/".length));
+      if (!id || id.includes("/")) return json(response, 400, { error: "Identificador do produto inválido." });
+      const product = await archiveProduct(database, id);
+      if (!product) return json(response, 404, { error: "Produto não encontrado." });
+      return json(response, 200, { product });
     }
     if (method === "PATCH" && route.startsWith("/api/admin/orders/")) {
       const id = decodeURIComponent(route.slice("/api/admin/orders/".length));

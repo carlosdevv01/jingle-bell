@@ -8,6 +8,7 @@ Loja virtual em português com catálogo, carrinho, checkout exclusivamente Pix 
 - **API:** `api/[...path].mjs` encaminha `/api/*` para `server/server.mjs` em Functions Node.js.
 - **Desenvolvimento:** `npm run dev` inicia a API local e o Vite.
 - **Banco:** PostgreSQL via `DATABASE_URL`; não há fallback SQLite no runtime.
+- **Fotografias de produtos:** Vercel Blob público, com upload autenticado no servidor e URLs persistentes; o token nunca é enviado ao navegador.
 - **Pagamentos:** uma integração ativa: Mercado Pago, PIX apenas. `api/cron/mercadopago.mjs` tenta novamente os webhooks pendentes.
 - **Estoque:** pedido, itens e reserva são gravados na mesma transação PostgreSQL; aprovação mantém a reserva e rejeição, cancelamento ou expiração confirmados liberam o estoque uma vez.
 
@@ -17,9 +18,10 @@ O build não conecta ao banco nem aplica migrations. O runtime valida o schema n
 
 1. Use Node.js 22.x e execute `npm ci`.
 2. Copie `.env.example` para `.env`, preenchendo os valores com um banco de desenvolvimento isolado e credenciais Mercado Pago de teste.
-3. Revise e aplique migrations apenas no banco de desenvolvimento escolhido: `npm run db:migrate -- --apply`.
-4. Execute `npm run dev` e abra `http://127.0.0.1:8080`.
-5. Configure a conta administrativa no rodapé; use senha de pelo menos 12 caracteres.
+3. Crie/conecte um armazenamento Vercel Blob público ao projeto. Em Vercel, prefira a conexão por OIDC; para desenvolvimento local, configure `BLOB_READ_WRITE_TOKEN` no `.env` usando um token de desenvolvimento. Nunca use ou publique o token no frontend.
+4. Revise e aplique migrations apenas no banco de desenvolvimento escolhido: `npm run db:migrate -- --apply`.
+5. Execute `npm run dev` e abra `http://127.0.0.1:8080`.
+6. Configure a conta administrativa no rodapé; use senha de pelo menos 12 caracteres.
 
 `npm run db:migrate` sem `--apply` apenas lista migrations. Não execute migrations em Production sem revisão e autorização explícitas.
 
@@ -30,6 +32,7 @@ Configure no servidor, nunca em `VITE_*`:
 | Variável | Uso |
 |---|---|
 | `DATABASE_URL` | PostgreSQL isolado do ambiente |
+| `BLOB_READ_WRITE_TOKEN` | Token Vercel Blob somente no servidor/local; opcional quando a aplicação usa a conexão OIDC da Vercel (`BLOB_STORE_ID` e `VERCEL_OIDC_TOKEN`) |
 | `MERCADOPAGO_ENVIRONMENT` | `test` em Development/Preview; `production` somente no deployment Production |
 | `MERCADOPAGO_ACCESS_TOKEN` | Token `TEST-` em Development/Preview ou token real `APP_USR-` em Production |
 | `MERCADOPAGO_WEBHOOK_SECRET` | Segredo usado para validar a assinatura do webhook |
@@ -41,6 +44,7 @@ Configure no servidor, nunca em `VITE_*`:
 
 `VERCEL`, `VERCEL_ENV` e `VERCEL_URL` são variáveis de plataforma. Preserve seus escopos por ambiente; nunca use credenciais Production em Development ou Preview.
 `CRON_SECRET` autentica chamadas ao endpoint Cron; configure um valor independente em cada ambiente e nunca o inclua em arquivos versionados.
+O armazenamento Blob deve estar conectado ao projeto e permitir leitura pública das fotografias da loja. O runtime envia arquivos raster JPG/JPEG, PNG ou WEBP (até 4 MB cada e 12 imagens por produto, respeitando o limite de requisição da Function) somente após autenticar a sessão administrativa e validar o tipo/tamanho no servidor. Nenhuma imagem é gravada no disco local.
 
 ## Pagamentos e compatibilidade histórica
 
@@ -61,6 +65,8 @@ Registros históricos com `PAGBANK`/`pagbank` são preservados como foram gravad
 | `GET` | `/api/cron/mercadopago` | Reconcilia pagamentos pendentes, processa webhooks/retries e limpa dados temporários |
 
 As demais rotas da loja e da administração continuam disponíveis pelo adaptador `/api/[...path].mjs`. O cron usa `CRON_SECRET`, reconcilia até três pedidos e processa até três jobs da fila por chamada; está agendado a cada cinco minutos. A Vercel executa schedules no deployment Production. O Preview não deve usar banco ou credenciais de Production.
+
+O painel usa `POST /api/admin/product-images` para enviar as imagens ao Blob, `POST /api/admin/products` para criar/editar produtos e `DELETE /api/admin/products/:id` para arquivar. O arquivamento define `active = FALSE`, mantém o registro e remove o anúncio da vitrine pública; pedidos e informações financeiras não são apagados.
 
 ## PostgreSQL e migrations
 
