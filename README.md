@@ -18,7 +18,7 @@ O build não conecta ao banco nem aplica migrations. O runtime valida o schema n
 
 1. Use Node.js 22.x e execute `npm ci`.
 2. Copie `.env.example` para `.env`, preenchendo os valores com um banco de desenvolvimento isolado e credenciais Mercado Pago de teste.
-3. Crie/conecte um armazenamento Vercel Blob público ao projeto. Em Vercel, prefira a conexão por OIDC; para desenvolvimento local, configure `BLOB_READ_WRITE_TOKEN` no `.env` usando um token de desenvolvimento. Nunca use ou publique o token no frontend.
+3. Crie/conecte um armazenamento Vercel Blob público ao projeto. Em Vercel, a conexão usa OIDC e configura `CASA_PRODUCT_BLOB_STORE_ID`; para desenvolvimento local, configure `BLOB_READ_WRITE_TOKEN` no `.env` com um token de desenvolvimento do store público. Nunca use ou publique o token no frontend.
 4. Revise e aplique migrations apenas no banco de desenvolvimento escolhido: `npm run db:migrate -- --apply`.
 5. Execute `npm run dev` e abra `http://127.0.0.1:8080`.
 6. Configure a conta administrativa no rodapé; use senha de pelo menos 12 caracteres.
@@ -32,7 +32,8 @@ Configure no servidor, nunca em `VITE_*`:
 | Variável | Uso |
 |---|---|
 | `DATABASE_URL` | PostgreSQL isolado do ambiente |
-| `BLOB_READ_WRITE_TOKEN` | Token Vercel Blob somente no servidor/local; opcional quando a aplicação usa a conexão OIDC da Vercel (`BLOB_STORE_ID` e `VERCEL_OIDC_TOKEN`) |
+| `CASA_PRODUCT_BLOB_STORE_ID` | ID do Blob Store público conectado ao projeto; configurado pela Vercel e usado junto ao OIDC |
+| `BLOB_READ_WRITE_TOKEN` | Token Vercel Blob somente no servidor/local; opcional quando a aplicação usa OIDC da Vercel (`VERCEL_OIDC_TOKEN` e `CASA_PRODUCT_BLOB_STORE_ID`) |
 | `MERCADOPAGO_ENVIRONMENT` | `test` em Development/Preview; `production` somente no deployment Production |
 | `MERCADOPAGO_ACCESS_TOKEN` | Token `TEST-` em Development/Preview ou token real `APP_USR-` em Production |
 | `MERCADOPAGO_WEBHOOK_SECRET` | Segredo usado para validar a assinatura do webhook |

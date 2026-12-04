@@ -74,8 +74,9 @@ const pendingOrderCheckouts = new Map();
 const sessionDuration = 8 * 60 * 60 * 1000;
 const database = suppliedPool || createPostgresPool();
 const imageUploader = suppliedImageUploader || putBlob;
+const productImageBlobStoreId = process.env.CASA_PRODUCT_BLOB_STORE_ID || process.env.BLOB_STORE_ID;
 const imageStorageConfigured = Boolean(suppliedImageUploader) || Boolean(
-  (process.env.VERCEL_OIDC_TOKEN && process.env.BLOB_STORE_ID) ||
+  (process.env.VERCEL_OIDC_TOKEN && productImageBlobStoreId) ||
   process.env.BLOB_READ_WRITE_TOKEN
 );
 if (assertDatabase) await assertRuntimeDatabase(database);
@@ -513,7 +514,10 @@ async function handleApi(request, response, url) {
       const uploaded = await imageUploader(pathname, new Blob([image], { type: contentType }), {
         access: "public",
         contentType,
-        addRandomSuffix: false
+        addRandomSuffix: false,
+        ...(process.env.VERCEL_OIDC_TOKEN && productImageBlobStoreId
+          ? { storeId: productImageBlobStoreId }
+          : {})
       });
       let imageUrl;
       try {

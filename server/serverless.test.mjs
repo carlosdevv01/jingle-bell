@@ -512,15 +512,24 @@ test("API adapter returns the existing JSON 404 shape for unknown API routes", a
 
 test("admin product API creates products and persists edits without losing unchanged fields", async (t) => {
   const previousVercel = process.env.VERCEL;
+  const blobEnvironmentKeys = ["VERCEL_OIDC_TOKEN", "CASA_PRODUCT_BLOB_STORE_ID"];
+  const previousBlobEnvironment = Object.fromEntries(blobEnvironmentKeys.map((key) => [key, process.env[key]]));
   process.env.VERCEL = "1";
+  process.env.VERCEL_OIDC_TOKEN = "test-oidc-token";
+  process.env.CASA_PRODUCT_BLOB_STORE_ID = "test-public-blob-store";
   t.after(() => {
     if (previousVercel === undefined) delete process.env.VERCEL;
     else process.env.VERCEL = previousVercel;
+    for (const [key, value] of Object.entries(previousBlobEnvironment)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   });
   const pool = new ProductAdminPool();
   const storedBlobs = new Map();
   const uploadProductImage = async (pathname, body, options) => {
     assert.equal(options.access, "public");
+    assert.equal(options.storeId, "test-public-blob-store");
     const url = `https://blob.example.com/${pathname}`;
     storedBlobs.set(url, Buffer.from(await body.arrayBuffer()));
     return { url };
@@ -716,7 +725,12 @@ test("admin product API creates products and persists edits without losing uncha
 });
 
 test("admin image uploads fail explicitly when Vercel Blob is not configured", async (t) => {
-  const keys = ["BLOB_READ_WRITE_TOKEN", "BLOB_STORE_ID", "VERCEL_OIDC_TOKEN"];
+  const keys = [
+    "BLOB_READ_WRITE_TOKEN",
+    "BLOB_STORE_ID",
+    "CASA_PRODUCT_BLOB_STORE_ID",
+    "VERCEL_OIDC_TOKEN"
+  ];
   const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   for (const key of keys) delete process.env[key];
   t.after(() => {
