@@ -102,10 +102,16 @@ class ProductAdminPool extends SharedAuthPool {
 
   async query(sql, values = []) {
     const statement = String(sql).replace(/\s+/g, " ").trim();
-    if (statement.startsWith("UPDATE products SET active = FALSE")) {
+    if (statement.startsWith("UPDATE products SET active = FALSE WHERE id = $1 AND active = TRUE")) {
       const product = this.products.get(values[0]);
-      if (!product) return { rowCount: 0, rows: [] };
+      if (!product || !product.active) return { rowCount: 0, rows: [] };
       product.active = false;
+      return { rowCount: 1, rows: [product] };
+    }
+    if (statement.startsWith("DELETE FROM products WHERE id = $1 AND active = FALSE")) {
+      const product = this.products.get(values[0]);
+      if (!product || product.active) return { rowCount: 0, rows: [] };
+      this.products.delete(values[0]);
       return { rowCount: 1, rows: [product] };
     }
     if (statement.startsWith("INSERT INTO products")) {
@@ -722,6 +728,7 @@ test("admin product API creates products and persists edits without losing uncha
     headers: { origin: "http://localhost" }
   });
   assert.equal(archived.status, 200);
+  assert.equal(archived.body.action, "archived");
   assert.equal(archived.body.product.active, false);
   assert.equal(pool.products.size, 1);
   const publicAfterArchive = await call(application, "GET", "/api/store");
@@ -730,6 +737,17 @@ test("admin product API creates products and persists edits without losing uncha
   assert.equal(publicAfterArchiveRestart.body.products.some((product) => product.id === created.body.product.id), false);
   const adminAfterArchive = await call(application, "GET", "/api/admin/data", { cookie });
   assert.equal(adminAfterArchive.body.products.find((product) => product.id === created.body.product.id).active, false);
+
+  const deleted = await call(application, "DELETE", `/api/admin/products/${created.body.product.id}`, {
+    cookie,
+    headers: { origin: "http://localhost" }
+  });
+  assert.equal(deleted.status, 200);
+  assert.equal(deleted.body.action, "deleted");
+  assert.equal(deleted.body.product.active, false);
+  assert.equal(pool.products.size, 0);
+  const adminAfterDelete = await call(application, "GET", "/api/admin/data", { cookie });
+  assert.equal(adminAfterDelete.body.products.some((product) => product.id === created.body.product.id), false);
   assert.equal(storedBlobs.size, 3);
 });
 

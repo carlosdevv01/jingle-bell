@@ -687,7 +687,7 @@ function adminProductRowsMarkup(products: Product[]) {
   const filteredProducts = products.filter((product) =>
     !search || `${product.name} ${product.category} ${product.id}`.toLocaleLowerCase("pt-BR").includes(search)
   );
-  return filteredProducts.map((product) => `<article class="admin-product-row"><img src="${e(safeImage(product.image))}" alt=""/><div class="admin-product-detail"><b>${e(product.name)}</b><small>${e(product.category)}</small></div><span class="admin-product-price">${formatMoney(product.price)}${product.compareAt !== null && product.compareAt > product.price ? `<del>${formatMoney(product.compareAt)}</del>` : ""}</span><span class="${product.stock < 4 ? "low-stock" : ""}">${product.stock} un.</span><span class="admin-product-status ${product.active ? "is-active" : "is-inactive"}">${product.active ? "Ativo" : "Inativo"}</span><button class="outline-button" data-action="edit-product" data-id="${e(product.id)}">Editar</button><button class="outline-button admin-archive-button" data-action="archive-product" data-id="${e(product.id)}">Excluir</button></article>`).join("") || `<p class="empty-state">${search ? "Nenhum produto corresponde à pesquisa." : "Nenhum produto cadastrado."}</p>`;
+  return filteredProducts.map((product) => `<article class="admin-product-row"><img src="${e(safeImage(product.image))}" alt=""/><div class="admin-product-detail"><b>${e(product.name)}</b><small>${e(product.category)}</small></div><span class="admin-product-price">${formatMoney(product.price)}${product.compareAt !== null && product.compareAt > product.price ? `<del>${formatMoney(product.compareAt)}</del>` : ""}</span><span class="${product.stock < 4 ? "low-stock" : ""}">${product.stock} un.</span><span class="admin-product-status ${product.active ? "is-active" : "is-inactive"}">${product.active ? "Ativo" : "Inativo"}</span><button class="outline-button" data-action="edit-product" data-id="${e(product.id)}">Editar</button><button class="outline-button admin-archive-button" data-action="${product.active ? "archive-product" : "delete-product"}" data-id="${e(product.id)}">${product.active ? "Arquivar" : "Excluir"}</button></article>`).join("") || `<p class="empty-state">${search ? "Nenhum produto corresponde à pesquisa." : "Nenhum produto cadastrado."}</p>`;
 }
 
 function adminProductsMarkup(products: Product[]) {
@@ -1150,14 +1150,18 @@ app.addEventListener("click", async (event) => {
         renderProductImageDrafts();
       }
     }
-    if (action === "archive-product") {
+    if (action === "archive-product" || action === "delete-product") {
       const product = state.adminData?.products.find((item) => item.id === id);
       if (!product) return;
-      const confirmed = window.confirm(
-        `Excluir "${product.name}" da vitrine? O produto será arquivado; pedidos e registros financeiros serão preservados.`
-      );
+      const deleting = action === "delete-product";
+      const confirmed = window.confirm(deleting
+        ? `Excluir permanentemente "${product.name}" do catálogo? Os dados históricos dos pedidos serão mantidos.`
+        : `Arquivar "${product.name}" e removê-lo da vitrine? Pedidos e registros financeiros serão preservados.`);
       if (!confirmed) return;
-      await api(`/api/admin/products/${encodeURIComponent(product.id)}`, { method: "DELETE" });
+      const result = await api<{ action: "archived" | "deleted" }>(
+        `/api/admin/products/${encodeURIComponent(product.id)}`,
+        { method: "DELETE" }
+      );
       const [store, adminData] = await Promise.all([
         api<StoreData>("/api/store"),
         api<AdminData>("/api/admin/data")
@@ -1166,7 +1170,7 @@ app.addEventListener("click", async (event) => {
       state.adminData = adminData;
       render();
       renderAdmin();
-      toast("Produto arquivado e removido da vitrine.");
+      toast(result.action === "deleted" ? "Produto excluído permanentemente." : "Produto arquivado e removido da vitrine.");
     }
     if (action === "admin-logout") {
       await api("/api/admin/logout", { method: "POST", body: "{}" });

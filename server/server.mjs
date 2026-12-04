@@ -35,6 +35,7 @@ import {
   consumePublicApiRateLimit,
   createAdmin,
   createAdminSession,
+  deleteInactiveProduct,
   deleteAdminSession,
   ensureMercadoPagoPaymentExpiration,
   expireUnlinkedMercadoPagoOrder,
@@ -548,9 +549,11 @@ async function handleApi(request, response, url) {
     if (method === "DELETE" && route.startsWith("/api/admin/products/")) {
       const id = decodeURIComponent(route.slice("/api/admin/products/".length));
       if (!id || id.includes("/")) return json(response, 400, { error: "Identificador do produto inválido." });
-      const product = await archiveProduct(database, id);
-      if (!product) return json(response, 404, { error: "Produto não encontrado." });
-      return json(response, 200, { product });
+      const archived = await archiveProduct(database, id);
+      if (archived) return json(response, 200, { product: archived, action: "archived" });
+      const deleted = await deleteInactiveProduct(database, id);
+      if (!deleted) return json(response, 404, { error: "Produto não encontrado." });
+      return json(response, 200, { product: deleted, action: "deleted" });
     }
     if (method === "PATCH" && route.startsWith("/api/admin/orders/")) {
       const id = decodeURIComponent(route.slice("/api/admin/orders/".length));

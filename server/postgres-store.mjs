@@ -440,7 +440,18 @@ export async function archiveProduct(pool, productId) {
   const result = await pool.query(
     `UPDATE products
      SET active = FALSE
-     WHERE id = $1
+     WHERE id = $1 AND active = TRUE
+     RETURNING id, name, category, description, price, compare_at, stock,
+               image, badge, images_json, active`,
+    [productId]
+  );
+  return result.rows[0] ? mapProduct(result.rows[0]) : null;
+}
+
+export async function deleteInactiveProduct(pool, productId) {
+  const result = await pool.query(
+    `DELETE FROM products
+     WHERE id = $1 AND active = FALSE
      RETURNING id, name, category, description, price, compare_at, stock,
                image, badge, images_json, active`,
     [productId]
