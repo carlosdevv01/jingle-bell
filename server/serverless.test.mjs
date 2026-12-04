@@ -512,11 +512,20 @@ test("API adapter returns the existing JSON 404 shape for unknown API routes", a
 
 test("admin product API creates products and persists edits without losing unchanged fields", async (t) => {
   const previousVercel = process.env.VERCEL;
-  const blobEnvironmentKeys = ["VERCEL_OIDC_TOKEN", "CASA_PRODUCT_BLOB_STORE_ID"];
+  const blobEnvironmentKeys = [
+    "VERCEL_OIDC_TOKEN",
+    "CASA_PRODUCT_BLOB_STORE_ID",
+    "CASA_PRODUCT_BLOB_READ_WRITE_TOKEN",
+    "BLOB_READ_WRITE_TOKEN",
+    "BLOB_STORE_ID"
+  ];
   const previousBlobEnvironment = Object.fromEntries(blobEnvironmentKeys.map((key) => [key, process.env[key]]));
   process.env.VERCEL = "1";
   process.env.VERCEL_OIDC_TOKEN = "test-oidc-token";
   process.env.CASA_PRODUCT_BLOB_STORE_ID = "test-public-blob-store";
+  for (const key of ["CASA_PRODUCT_BLOB_READ_WRITE_TOKEN", "BLOB_READ_WRITE_TOKEN", "BLOB_STORE_ID"]) {
+    delete process.env[key];
+  }
   t.after(() => {
     if (previousVercel === undefined) delete process.env.VERCEL;
     else process.env.VERCEL = previousVercel;
@@ -724,11 +733,63 @@ test("admin product API creates products and persists edits without losing uncha
   assert.equal(storedBlobs.size, 3);
 });
 
+test("admin image uploads use the prefixed Blob token when OIDC is unavailable", async (t) => {
+  const keys = [
+    "VERCEL",
+    "VERCEL_OIDC_TOKEN",
+    "CASA_PRODUCT_BLOB_STORE_ID",
+    "CASA_PRODUCT_BLOB_READ_WRITE_TOKEN",
+    "BLOB_READ_WRITE_TOKEN",
+    "BLOB_STORE_ID"
+  ];
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  process.env.VERCEL = "1";
+  delete process.env.VERCEL_OIDC_TOKEN;
+  process.env.CASA_PRODUCT_BLOB_STORE_ID = "test-public-blob-store";
+  process.env.CASA_PRODUCT_BLOB_READ_WRITE_TOKEN = "test-public-blob-token";
+  delete process.env.BLOB_READ_WRITE_TOKEN;
+  delete process.env.BLOB_STORE_ID;
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  const uploadOptions = [];
+  const application = await createApplication({
+    pool: new ProductAdminPool(),
+    assertDatabase: false,
+    uploadProductImage: async (pathname, _body, options) => {
+      uploadOptions.push(options);
+      return { url: `https://blob.example.com/${pathname}` };
+    }
+  });
+  t.after(() => application.close());
+
+  const setup = await call(application, "POST", "/api/admin/setup", {
+    body: { email: "admin@example.com", password: "a-secure-test-password" }
+  });
+  assert.equal(setup.status, 201);
+  const cookie = setup.headers["set-cookie"].match(/casa_admin=([a-f\d]{64})/i)[0];
+  const image = await call(application, "POST", "/api/admin/product-images", {
+    cookie,
+    body: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]),
+    headers: { "content-type": "image/png", origin: "http://localhost" }
+  });
+
+  assert.equal(image.status, 201);
+  assert.equal(uploadOptions.length, 1);
+  assert.equal(uploadOptions[0].token, "test-public-blob-token");
+  assert.equal("storeId" in uploadOptions[0], false);
+});
+
 test("admin image uploads fail explicitly when Vercel Blob is not configured", async (t) => {
   const keys = [
     "BLOB_READ_WRITE_TOKEN",
     "BLOB_STORE_ID",
     "CASA_PRODUCT_BLOB_STORE_ID",
+    "CASA_PRODUCT_BLOB_READ_WRITE_TOKEN",
     "VERCEL_OIDC_TOKEN"
   ];
   const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));

@@ -75,8 +75,11 @@ const sessionDuration = 8 * 60 * 60 * 1000;
 const database = suppliedPool || createPostgresPool();
 const imageUploader = suppliedImageUploader || putBlob;
 const productImageBlobStoreId = process.env.CASA_PRODUCT_BLOB_STORE_ID || process.env.BLOB_STORE_ID;
+const productImageBlobReadWriteToken = process.env.CASA_PRODUCT_BLOB_READ_WRITE_TOKEN;
+const productImageBlobUsesOidc = Boolean(process.env.VERCEL_OIDC_TOKEN && productImageBlobStoreId);
 const imageStorageConfigured = Boolean(suppliedImageUploader) || Boolean(
-  (process.env.VERCEL_OIDC_TOKEN && productImageBlobStoreId) ||
+  productImageBlobUsesOidc ||
+  productImageBlobReadWriteToken ||
   process.env.BLOB_READ_WRITE_TOKEN
 );
 if (assertDatabase) await assertRuntimeDatabase(database);
@@ -515,9 +518,11 @@ async function handleApi(request, response, url) {
         access: "public",
         contentType,
         addRandomSuffix: false,
-        ...(process.env.VERCEL_OIDC_TOKEN && productImageBlobStoreId
+        ...(productImageBlobUsesOidc
           ? { storeId: productImageBlobStoreId }
-          : {})
+          : productImageBlobReadWriteToken
+            ? { token: productImageBlobReadWriteToken }
+            : {})
       });
       let imageUrl;
       try {
