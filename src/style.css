@@ -130,7 +130,7 @@ h2 em { color: #d6bd83; font-weight: 500; }
 .modal-heading h2, .drawer-header h2, .admin-header h2 { margin: 5px 0 0; color: var(--green); font: 500 29px var(--serif); }
 .product-gallery .modal-heading h2 { font-size: 23px; line-height: 1.25; }
 .gallery-stage { position: relative; height: min(52vh, 480px); margin-top: 20px; display: grid; place-items: center; overflow: hidden; background: #f0eee7; }
-.gallery-stage > img { width: 100%; height: 100%; object-fit: contain; object-position: center; padding: 12px; image-rendering: auto; }
+.gallery-stage > img { width: 100%; height: 100%; min-width: 0; min-height: 0; object-fit: contain; object-position: center; padding: 12px; image-rendering: auto; }
 .gallery-arrow { position: absolute; top: 50%; width: 38px; height: 38px; transform: translateY(-50%); border: 0; border-radius: 50%; color: var(--green); background: rgba(255,254,250,.92); font-size: 27px; line-height: 1; }
 .gallery-previous { left: 12px; }
 .gallery-next { right: 12px; }
@@ -798,6 +798,11 @@ h2 em { color: #d6bd83; font-weight: 500; }
   grid-template-columns: minmax(0, 1.08fr) minmax(330px, .92fr);
   align-items: start;
   gap: clamp(36px, 6vw, 82px);
+  min-width: 0;
+}
+.product-detail-gallery,
+.product-detail-stage {
+  min-width: 0;
 }
 .product-detail-stage {
   position: relative;
@@ -1498,5 +1503,44 @@ body { color: var(--ink); background: #fff; }
   .featured-catalog .section-heading p { max-width: 32ch; font-size: 11px; line-height: 1.6; }
   .featured-catalog .product-actions { grid-template-columns: 1fr; gap: 5px; }
   .featured-catalog .product-details-link { min-height: 30px; display: grid; place-content: center; }
+}
+
+@media (max-width: 760px) {
+  body {
+    padding-right: env(safe-area-inset-right);
+    padding-left: env(safe-area-inset-left);
+  }
+  .announcement {
+    padding-top: max(6px, env(safe-area-inset-top));
+  }
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+  .search-box input { font-size: 16px; }
+  .icon-button,
+  .menu-toggle,
+  .search-box {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .menu-toggle { width: 44px; height: 44px; }
+  .product-actions .add-button,
+  .product-actions .buy-now-button,
+  .product-details-link,
+  .featured-catalog .product-details-link {
+    min-height: 44px;
+  }
+  .product-detail,
+  .product-detail-gallery,
+  .product-detail-stage {
+    min-width: 0;
+    width: 100%;
+  }
+  .product-main-image {
+    min-width: 0;
+    min-height: 0;
+  }
 }
 
