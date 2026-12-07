@@ -80,8 +80,10 @@ const state: {
   adminAuthenticated: boolean;
   adminSetupRequired: boolean;
   adminData: AdminData | null;
-  adminTab: "products" | "orders" | "customers";
+  adminTab: "products" | "orders" | "customers" | "marketing";
   editingProduct: Product | null;
+  marketingProductId: string;
+  marketingImageIndex: number;
 } = {
   products: [],
   paymentConfigured: false,
@@ -100,7 +102,9 @@ const state: {
   adminSetupRequired: false,
   adminData: null,
   adminTab: "products",
-  editingProduct: null
+  editingProduct: null,
+  marketingProductId: "",
+  marketingImageIndex: 0
 };
 const checkoutAttemptStorageKey = "casa-checkout-attempt";
 const submittingProductForms = new WeakSet<HTMLFormElement>();
@@ -725,10 +729,213 @@ function renderAdmin() {
   if (!state.adminData) return;
   const data = state.adminData;
   const content = state.adminTab === "products" ? adminProductsMarkup(data.products) :
-    state.adminTab === "orders" ? adminOrdersMarkup(data.orders) : adminCustomersMarkup(data.customers);
+    state.adminTab === "orders" ? adminOrdersMarkup(data.orders) :
+      state.adminTab === "customers" ? adminCustomersMarkup(data.customers) : marketingMarkup(data.products);
   showPanel(`<div class="admin-header"><div><span class="eyebrow dark">COMPRA CERTA</span><h2>Painel da loja</h2></div><div><button class="outline-button" data-action="admin-logout">Sair</button><button class="close-button" data-action="close" aria-label="Fechar">×</button></div></div>
-    <div class="admin-nav"><button data-action="admin-tab" data-tab="products" class="${state.adminTab === "products" ? "active" : ""}">Produtos</button><button data-action="admin-tab" data-tab="orders" class="${state.adminTab === "orders" ? "active" : ""}">Pedidos <span>${data.orders.length}</span></button><button data-action="admin-tab" data-tab="customers" class="${state.adminTab === "customers" ? "active" : ""}">Clientes <span>${data.customers.length}</span></button></div>
+    <div class="admin-nav"><button data-action="admin-tab" data-tab="products" class="${state.adminTab === "products" ? "active" : ""}">Produtos</button><button data-action="admin-tab" data-tab="orders" class="${state.adminTab === "orders" ? "active" : ""}">Pedidos <span>${data.orders.length}</span></button><button data-action="admin-tab" data-tab="customers" class="${state.adminTab === "customers" ? "active" : ""}">Clientes <span>${data.customers.length}</span></button><button data-action="admin-tab" data-tab="marketing" class="${state.adminTab === "marketing" ? "active" : ""}">Marketing</button></div>
     ${content}`);
+  if (state.adminTab === "marketing") void renderMarketingArtwork();
+}
+
+function marketingProducts(products: Product[]) {
+  return products.filter((product) => product.active && product.stock > 0 && !isDemoProduct(product) &&
+    Number.isFinite(product.price) && product.price > 0 && marketingProductImages(product).length > 0);
+}
+
+function marketingProductImages(product: Product) {
+  return [...new Set([product.image, ...product.images].map(safeImage).filter(Boolean))];
+}
+
+function marketingMarkup(products: Product[]) {
+  const eligible = marketingProducts(products);
+  if (!eligible.length) {
+    return `<div class="admin-content"><div class="admin-section-heading"><div><h3>Publicações com foto</h3><p>Prepare uma arte vertical usando a fotografia original do catálogo.</p></div></div><p class="empty-state">Não há produtos ativos, em estoque, com preço e fotografia cadastrados para divulgar.</p></div>`;
+  }
+  if (!eligible.some((product) => product.id === state.marketingProductId)) {
+    state.marketingProductId = eligible[0].id;
+    state.marketingImageIndex = 0;
+  }
+  const product = eligible.find((item) => item.id === state.marketingProductId)!;
+  const images = marketingProductImages(product);
+  state.marketingImageIndex = Math.min(state.marketingImageIndex, images.length - 1);
+  const productLink = new URL(productUrl(product), "https://compracerta.website").href;
+  const hashtags = [...new Set([product.name, product.category, "CompraCerta"]
+    .map((tag) => slugify(tag).replace(/-/g, ""))
+    .filter(Boolean))].map((tag) => `#${tag}`).join(" ");
+  const caption = `✨ ${product.name}\n\n${product.description}\n\nPor ${formatMoney(product.price)}.\n\nCompre agora: ${productLink}\n\n${hashtags}`;
+  return `<div class="admin-content marketing-content"><div class="admin-section-heading"><div><h3>Publicações com foto</h3><p>Crie uma imagem promocional vertical 9:16 com dados reais do catálogo.</p></div></div>
+    <div class="marketing-layout"><section class="marketing-controls"><label>Produto<select id="marketing-product">${eligible.map((item) => `<option value="${e(item.id)}" ${item.id === product.id ? "selected" : ""}>${e(item.name)} — ${formatMoney(item.price)}</option>`).join("")}</select></label>
+      <fieldset class="marketing-photo-picker"><legend>Escolha uma fotografia original</legend><div class="marketing-photo-options">${images.map((image, index) => `<button type="button" class="marketing-photo-option ${index === state.marketingImageIndex ? "selected" : ""}" data-action="marketing-image" data-index="${index}" aria-label="Usar fotografia ${index + 1}" aria-pressed="${index === state.marketingImageIndex}"><img src="${e(image)}" alt="Fotografia original ${index + 1} de ${e(product.name)}"/></button>`).join("")}</div></fieldset>
+      <label>Legenda sugerida<textarea id="marketing-caption" readonly rows="7">${e(caption)}</textarea></label>
+      <p class="marketing-note">A imagem do produto é mantida sem filtros nem recortes. A arte inclui apenas a identidade Compra Certa, o nome, o preço atual e a chamada de compra.</p>
+      <div class="marketing-actions"><button class="outline-button" type="button" data-action="copy-marketing-caption">Copiar legenda</button><button class="button button-primary" type="button" data-action="download-marketing-art" disabled>Baixar arte PNG</button><button class="outline-button" type="button" data-action="open-tiktok">Abrir TikTok para publicar</button></div>
+      <p id="marketing-status" class="marketing-status" role="status">Preparando a arte...</p></section>
+      <section class="marketing-preview"><span class="eyebrow dark">PRÉVIA 9:16 · ÁREA SEGURA DO TIKTOK</span><div class="marketing-preview-stage"><canvas id="marketing-art-canvas" width="1080" height="1920" aria-label="Arte promocional 1080 por 1920 pixels"></canvas><span class="tiktok-mask tiktok-mask-top" aria-hidden="true"></span><span class="tiktok-mask tiktok-mask-bottom" aria-hidden="true"></span><span class="tiktok-mask tiktok-mask-left" aria-hidden="true"></span><span class="tiktok-mask tiktok-mask-right" aria-hidden="true"></span></div></section></div></div>`;
+}
+
+function canvasTextLines(context: CanvasRenderingContext2D, text: string, maxWidth: number) {
+  const lines: string[] = [];
+  let line = "";
+  for (const word of text.trim().split(/\s+/)) {
+    if (context.measureText(word).width > maxWidth) {
+      for (const character of word) {
+        const candidate = line + character;
+        if (context.measureText(candidate).width > maxWidth && line) {
+          lines.push(line);
+          line = character;
+        } else {
+          line = candidate;
+        }
+      }
+      continue;
+    }
+    const candidate = line ? `${line} ${word}` : word;
+    if (context.measureText(candidate).width > maxWidth && line) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = candidate;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+function drawFittedCanvasText(
+  context: CanvasRenderingContext2D,
+  text: string,
+  centerX: number,
+  top: number,
+  maxWidth: number,
+  maxHeight: number,
+  fontFamily: string,
+  weight: number,
+  maxFontSize: number,
+  minFontSize: number,
+  maxLines: number
+) {
+  let fontSize = maxFontSize;
+  let lines: string[] = [];
+  for (; fontSize >= minFontSize; fontSize -= 1) {
+    context.font = `${weight} ${fontSize}px ${fontFamily}`;
+    lines = canvasTextLines(context, text, maxWidth);
+    if (lines.length <= maxLines && lines.length * fontSize * 1.15 <= maxHeight) break;
+  }
+  fontSize = Math.max(fontSize, minFontSize);
+  context.font = `${weight} ${fontSize}px ${fontFamily}`;
+  lines = canvasTextLines(context, text, maxWidth);
+  context.textAlign = "center";
+  context.textBaseline = "top";
+  lines.forEach((line, index) => {
+    context.fillText(line, centerX, top + index * fontSize * 1.15, maxWidth);
+  });
+  context.textAlign = "start";
+  return lines.length * fontSize * 1.15;
+}
+
+function drawContainedImage(
+  context: CanvasRenderingContext2D,
+  image: HTMLImageElement,
+  x: number,
+  y: number,
+  width: number,
+  height: number
+) {
+  const scale = Math.min(width / image.naturalWidth, height / image.naturalHeight);
+  const drawWidth = image.naturalWidth * scale;
+  const drawHeight = image.naturalHeight * scale;
+  context.drawImage(image, x + (width - drawWidth) / 2, y + (height - drawHeight) / 2, drawWidth, drawHeight);
+}
+
+async function loadMarketingImage(source: string) {
+  const image = new Image();
+  image.crossOrigin = "anonymous";
+  image.src = source;
+  await image.decode();
+  return image;
+}
+
+async function renderMarketingArtwork() {
+  const product = state.adminData?.products.find((item) => item.id === state.marketingProductId);
+  const canvas = document.querySelector<HTMLCanvasElement>("#marketing-art-canvas");
+  const status = document.querySelector<HTMLElement>("#marketing-status");
+  if (!product || !canvas || !status) return;
+  const imageUrl = marketingProductImages(product)[state.marketingImageIndex];
+  if (!imageUrl) return;
+  const downloadButton = document.querySelector<HTMLButtonElement>('[data-action="download-marketing-art"]');
+  if (downloadButton) downloadButton.disabled = true;
+  status.textContent = "Preparando a arte...";
+  try {
+    const [image, logo] = await Promise.all([
+      loadMarketingImage(imageUrl),
+      loadMarketingImage("/compra-certa-logo.png")
+    ]);
+    if (!canvas.isConnected || product.id !== state.marketingProductId ||
+        imageUrl !== marketingProductImages(product)[state.marketingImageIndex]) return;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Seu navegador não conseguiu preparar a imagem.");
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    const background = context.createLinearGradient(0, 0, 0, 1920);
+    background.addColorStop(0, "#080808");
+    background.addColorStop(1, "#11100d");
+    context.fillStyle = background;
+    context.fillRect(0, 0, 1080, 1920);
+    context.strokeStyle = "#d6a637";
+    context.lineWidth = 3;
+    context.strokeRect(108, 288, 864, 1152);
+    const headerAccent = context.createLinearGradient(0, 0, 1080, 0);
+    headerAccent.addColorStop(0, "#8f6418");
+    headerAccent.addColorStop(0.5, "#f5d477");
+    headerAccent.addColorStop(1, "#8f6418");
+    context.fillStyle = headerAccent;
+    context.fillRect(160, 418, 760, 3);
+    drawContainedImage(context, logo, 478, 302, 124, 104);
+    context.fillStyle = "#f0c45b";
+    context.font = "600 23px 'DM Sans', sans-serif";
+    context.letterSpacing = "5px";
+    context.textAlign = "center";
+    context.fillText("OFERTA ESPECIAL", 540, 442);
+    context.fillStyle = "#f5e5bb";
+    drawFittedCanvasText(context, product.name, 540, 472, 820, 112, "'Playfair Display', Georgia, serif", 600, 50, 25, 3);
+    context.fillStyle = "#f6f3eb";
+    context.fillRect(150, 605, 780, 450);
+    context.strokeStyle = "#d6a637";
+    context.lineWidth = 2;
+    context.strokeRect(150, 605, 780, 450);
+    drawContainedImage(context, image, 180, 625, 720, 410);
+    context.fillStyle = "#d8b65f";
+    context.font = "700 27px 'DM Sans', sans-serif";
+    context.letterSpacing = "0px";
+    context.textAlign = "center";
+    context.fillText("PREÇO ESPECIAL", 540, 1100);
+    context.fillStyle = "#f5d477";
+    context.font = "700 70px 'DM Sans', sans-serif";
+    context.textAlign = "center";
+    context.fillText(formatMoney(product.price), 540, 1138, 820);
+    const buttonGradient = context.createLinearGradient(250, 1252, 830, 1358);
+    buttonGradient.addColorStop(0, "#f5d477");
+    buttonGradient.addColorStop(1, "#c18a21");
+    context.fillStyle = buttonGradient;
+    context.fillRect(250, 1250, 580, 100);
+    context.fillStyle = "#11100d";
+    context.font = "700 39px 'DM Sans', sans-serif";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillText("COMPRE AGORA!", 540, 1300, 530);
+    context.textAlign = "start";
+    context.textBaseline = "alphabetic";
+    context.fillStyle = "#d8b65f";
+    context.font = "500 20px 'DM Sans', sans-serif";
+    context.textAlign = "center";
+    context.fillText("COMPRACERTA.WEBSITE", 540, 1400);
+    context.textAlign = "start";
+    if (downloadButton) downloadButton.disabled = false;
+    status.textContent = "Arte pronta para baixar. O preço exibido é o preço atual do catálogo.";
+  } catch (error) {
+    status.textContent = error instanceof Error
+      ? `${error.message} Confira se a fotografia original está acessível e permite exportação.`
+      : "Não foi possível gerar a arte com esta fotografia.";
+  }
 }
 
 function adminProductRowsMarkup(products: Product[]) {
@@ -1179,6 +1386,40 @@ app.addEventListener("click", async (event) => {
       clearAdminProductImages();
       renderAdmin();
     }
+    if (action === "marketing-image") {
+      state.marketingImageIndex = Number(actionElement.dataset.index || 0);
+      renderAdmin();
+    }
+    if (action === "download-marketing-art") {
+      const canvas = document.querySelector<HTMLCanvasElement>("#marketing-art-canvas");
+      const product = state.adminData?.products.find((item) => item.id === state.marketingProductId);
+      if (!canvas || !product) throw new Error("Selecione um produto antes de baixar a arte.");
+      const image = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("O navegador não conseguiu exportar a arte PNG.")), "image/png");
+      });
+      const downloadUrl = URL.createObjectURL(image);
+      const link = document.createElement("a");
+      link.href = downloadUrl;
+      link.download = `compra-certa-${slugify(product.name)}.png`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+      toast("Arte promocional baixada em PNG.");
+    }
+    if (action === "copy-marketing-caption") {
+      const caption = document.querySelector<HTMLTextAreaElement>("#marketing-caption")?.value;
+      if (!caption) throw new Error("A legenda ainda não está disponível.");
+      if (!navigator.clipboard?.writeText) throw new Error("Seu navegador não permite copiar a legenda automaticamente.");
+      await navigator.clipboard.writeText(caption);
+      toast("Legenda copiada.");
+    }
+    if (action === "open-tiktok") {
+      const confirmed = window.confirm("A arte não será publicada automaticamente. Você autoriza abrir o TikTok para anexar a imagem baixada, colar a legenda e confirmar a publicação manualmente?");
+      if (!confirmed) return;
+      const opened = window.open("https://www.tiktok.com/upload?lang=pt-BR", "_blank");
+      if (!opened) throw new Error("O navegador bloqueou a abertura do TikTok. Permita pop-ups e tente novamente.");
+      opened.opener = null;
+      toast("TikTok aberto. Anexe a arte PNG e revise a legenda antes de publicar.");
+    }
     if (action === "new-product") {
       state.editingProduct = { id: "", name: "", category: PRODUCT_CATEGORIES[0], description: "", price: 0, compareAt: null, stock: 0, image: "", images: [], active: true, badge: "" };
       loadAdminProductImages(null);
@@ -1295,6 +1536,11 @@ app.addEventListener("change", async (event) => {
   if (target.name === "shipping") {
     state.selectedShipping = Number(target.value);
     updateCheckoutTotal();
+  }
+  if (target.id === "marketing-product") {
+    state.marketingProductId = target.value;
+    state.marketingImageIndex = 0;
+    renderAdmin();
   }
   if (target.dataset.action === "order-status" && target.dataset.id) {
     try {
