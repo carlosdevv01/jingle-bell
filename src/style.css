@@ -1464,6 +1464,35 @@ body { color: var(--ink); background: #fff; }
 }
 .featured-catalog .section-heading h2 { color: #1b1a17; }
 .featured-catalog .section-heading p { margin: 10px 0 0; color: #77736b; font-size: 12px; }
+.category-filter {
+  display: grid;
+  gap: 12px;
+  margin: 0 0 22px;
+  padding: 16px;
+  border: 1px solid #e9e5dc;
+  border-radius: 6px;
+  background: #fffefa;
+}
+.category-filter-label { color: #625e55; font-size: 11px; font-weight: 700; }
+.category-filter-options { display: flex; flex-wrap: wrap; gap: 8px; }
+.category-filter-button {
+  min-height: 38px;
+  padding: 0 14px;
+  border: 1px solid #ded9cd;
+  border-radius: 999px;
+  color: #514d44;
+  background: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: color .18s ease, border-color .18s ease, background .18s ease;
+}
+.category-filter-button:hover { border-color: #b18a3d; color: #75551f; }
+.category-filter-button.is-selected {
+  border-color: #191815;
+  color: #fff;
+  background: #191815;
+}
 .featured-catalog .product-card { overflow: hidden; border-color: #e9e5dc; border-radius: 8px; background: #fff; }
 .featured-catalog .product-card:hover { border-color: #d7c08d; box-shadow: 0 14px 34px rgba(28,27,24,.1); }
 .featured-catalog .product-photo { background: #f6f5f2; }
@@ -1501,6 +1530,17 @@ body { color: var(--ink); background: #fff; }
   .featured-catalog .section-heading { align-items: flex-start; }
   .featured-catalog .section-heading h2 { font-size: 27px; }
   .featured-catalog .section-heading p { max-width: 32ch; font-size: 11px; line-height: 1.6; }
+  .category-filter { gap: 9px; margin-bottom: 16px; padding: 12px; }
+  .category-filter-options {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    margin: 0 -2px;
+    padding: 2px;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .category-filter-options::-webkit-scrollbar { display: none; }
+  .category-filter-button { min-height: 44px; padding: 0 15px; }
   .featured-catalog .product-actions { grid-template-columns: 1fr; gap: 5px; }
   .featured-catalog .product-details-link { min-height: 30px; display: grid; place-content: center; }
 }
@@ -1529,7 +1569,8 @@ body { color: var(--ink); background: #fff; }
   .product-actions .add-button,
   .product-actions .buy-now-button,
   .product-details-link,
-  .featured-catalog .product-details-link {
+  .featured-catalog .product-details-link,
+  .category-filter-button {
     min-height: 44px;
   }
   .product-detail,

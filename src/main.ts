@@ -64,6 +64,7 @@ const state: {
   cart: CartLine[];
   checkoutKey: string;
   search: string;
+  selectedCategory: string;
   adminProductSearch: string;
   mobileMenuOpen: boolean;
   shippingOptions: ShippingOption[];
@@ -82,6 +83,7 @@ const state: {
   cart: initialCart,
   checkoutKey: "",
   search: "",
+  selectedCategory: "",
   adminProductSearch: "",
   mobileMenuOpen: false,
   shippingOptions: [],
@@ -488,6 +490,7 @@ function render() {
   updateSeo();
   const filtered = state.products.filter((product) =>
     PRODUCT_CATEGORIES.includes(product.category) &&
+    (!state.selectedCategory || product.category === state.selectedCategory) &&
     `${product.name} ${product.description} ${product.category}`.toLowerCase().includes(state.search.toLowerCase())
   );
   const featuredProducts = uniqueShowcaseProducts(filtered);
@@ -496,7 +499,14 @@ function render() {
     <main>
       <section class="featured-catalog section-wrap" id="colecao" aria-labelledby="featured-products-title">
         <div class="section-heading"><div><span class="eyebrow">COMPRA CERTA</span><h2 id="featured-products-title">PRODUTOS</h2><p> </p></div></div>
-        ${featuredProducts.length ? `<div class="product-grid">${featuredProducts.map(productCard).join("")}</div>` : `<p class="featured-catalog-empty">No momento, não há produtos atuais com estoque disponível. Confira novamente em breve.</p>`}
+        <div class="category-filter" role="group" aria-label="Filtrar produtos por categoria">
+          <span class="category-filter-label">Categorias</span>
+          <div class="category-filter-options">
+            <button class="category-filter-button ${state.selectedCategory ? "" : "is-selected"}" data-action="filter-category" data-category="" aria-pressed="${!state.selectedCategory}">Todas</button>
+            ${PRODUCT_CATEGORIES.map((category) => `<button class="category-filter-button ${state.selectedCategory === category ? "is-selected" : ""}" data-action="filter-category" data-category="${e(category)}" aria-pressed="${state.selectedCategory === category}">${e(category)}</button>`).join("")}
+          </div>
+        </div>
+        ${featuredProducts.length ? `<div class="product-grid">${featuredProducts.map(productCard).join("")}</div>` : `<p class="featured-catalog-empty">${state.selectedCategory || state.search ? "Nenhum produto encontrado nesta categoria. Tente outra categoria ou busca." : "No momento, não há produtos atuais com estoque disponível. Confira novamente em breve."}</p>`}
       </section>
     </main>
     ${storeFooterMarkup()}
@@ -1061,6 +1071,11 @@ app.addEventListener("click", async (event) => {
       menuToggle?.classList.remove("is-open");
       menuToggle?.setAttribute("aria-expanded", "false");
       menuToggle?.setAttribute("aria-label", "Abrir menu");
+    }
+    if (action === "filter-category") {
+      state.selectedCategory = actionElement.dataset.category || "";
+      render();
+      return;
     }
     if (action === "home") { event.preventDefault(); window.scrollTo({ top: 0, behavior: "smooth" }); }
     if (action === "add" || action === "quick-add" || action === "quick-buy") {
