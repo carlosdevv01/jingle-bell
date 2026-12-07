@@ -286,7 +286,7 @@ function storeHeaderMarkup(productPage = false) {
         </nav>
         <div class="header-actions">
           <label class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" placeholder="Buscar produtos" value="${e(state.search)}" aria-label="Buscar produtos"></label>
-          <button class="account-button" data-action="admin" aria-label="Acesso administrativo" title="Acesso administrativo"><span class="account-icon" aria-hidden="true">♙</span><span class="account-label">Acesso<small>Administração</small></span></button>
+          <button class="account-button" data-action="admin" aria-label="Acesso administrativo" title="Acesso administrativo"><span class="account-icon" aria-hidden="true">♙</span></button>
           <button class="icon-button cart-button" data-action="cart" aria-label="Abrir carrinho com ${cartCount()} ${cartCount() === 1 ? "item" : "itens"}"><svg class="cart-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h2l2.2 11.2h10.6L20 8H6"/><circle cx="9" cy="19" r="1.2"/><circle cx="17" cy="19" r="1.2"/></svg><span class="cart-count">${cartCount()}</span></button>
           <button class="menu-toggle ${state.mobileMenuOpen ? "is-open" : ""}" data-action="mobile-menu" aria-controls="primary-navigation" aria-expanded="${state.mobileMenuOpen}" aria-label="${state.mobileMenuOpen ? "Fechar menu" : "Abrir menu"}"><span></span><span></span><span></span></button>
         </div>
@@ -495,7 +495,7 @@ function render() {
     ${storeHeaderMarkup()}
     <main>
       <section class="featured-catalog section-wrap" id="colecao" aria-labelledby="featured-products-title">
-        <div class="section-heading"><div><span class="eyebrow">COMPRA CERTA</span><h2 id="featured-products-title">PRODUTOS EM DESTAQUE</h2><p>Conheça os produtos disponíveis em cada categoria.</p></div></div>
+        <div class="section-heading"><div><span class="eyebrow">COMPRA CERTA</span><h2 id="featured-products-title">PRODUTOS</h2><p> </p></div></div>
         ${featuredProducts.length ? `<div class="product-grid">${featuredProducts.map(productCard).join("")}</div>` : `<p class="featured-catalog-empty">No momento, não há produtos atuais com estoque disponível. Confira novamente em breve.</p>`}
       </section>
     </main>
