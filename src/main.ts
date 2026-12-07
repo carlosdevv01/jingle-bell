@@ -46,8 +46,12 @@ type Order = {
   trackingCode?: string | null;
 };
 
+const STORE_CATEGORIES = [
+  "Relógios", "Eletrônicos", "Acessórios", "Perfumes e Beleza", "Moda", "Casa e Utilidades"
+];
+const DEMO_PRODUCT_BADGE = "DEMONSTRAÇÃO";
 const FREE_SHIPPING_OPTIONS: ShippingOption[] = [
-  { id: "standard", name: "Entrega padrão — grátis na Promoção de Natal", price: 0, days: "Prazo confirmado conforme o CEP" }
+  { id: "standard", name: "Entrega padrão", price: 0, days: "Consulte o prazo para seu CEP" }
 ];
 const app = document.querySelector<HTMLDivElement>("#app")!;
 const money = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
@@ -167,13 +171,37 @@ function updateCartIndicators() {
     badge.textContent = String(count);
   });
   document.querySelectorAll<HTMLButtonElement>(".cart-button").forEach((button) => {
-    button.setAttribute("aria-label", `Abrir sacola com ${count} ${count === 1 ? "item" : "itens"}`);
+    button.setAttribute("aria-label", `Abrir carrinho com ${count} ${count === 1 ? "item" : "itens"}`);
   });
 }
 const safeImage = (image: string) => /^https:\/\//i.test(image) || image.startsWith("/") ? image : "";
 const slugify = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "")
   .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 const productUrl = (product: Product) => `/produto/${slugify(product.name)}/${encodeURIComponent(product.id)}`;
+const seasonalProductPattern = /natal|guirlanda|pisca[\s-]*pisca/i;
+const normalizeProductCopy = (value: string) => value.normalize("NFD")
+  .replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^\da-z]+/g, " ").trim();
+
+function uniqueShowcaseProducts(products: Product[]) {
+  const seenIds = new Set<string>();
+  const seenNames = new Set<string>();
+  const seenDescriptions = new Set<string>();
+  const seenImages = new Set<string>();
+  return products.filter((product) => {
+    const copy = [product.name, product.category, product.description, product.image, ...product.images].join(" ");
+    const name = normalizeProductCopy(product.name);
+    const description = normalizeProductCopy(product.description);
+    const image = safeImage(product.image);
+    if (!product.active || product.stock < 1 || seasonalProductPattern.test(copy) ||
+        !image || seenIds.has(product.id) || seenNames.has(name) ||
+        seenDescriptions.has(description) || seenImages.has(image)) return false;
+    seenIds.add(product.id);
+    seenNames.add(name);
+    seenDescriptions.add(description);
+    seenImages.add(image);
+    return true;
+  });
+}
 
 function productForCurrentRoute() {
   const segments = window.location.pathname.split("/").filter(Boolean);
@@ -198,11 +226,11 @@ function setMeta(selector: string, attribute: "name" | "property", key: string, 
 function updateSeo(product?: Product) {
   document.head.querySelector('meta[name="robots"]')?.remove();
   const canonicalUrl = new URL(product ? productUrl(product) : "/", window.location.origin).href;
-  const title = product ? `${product.name} | Casa de Natal` : "Casa de Natal | Seu Natal começa aqui!";
+  const title = product ? `${product.name} | COMPRA CERTA` : "COMPRA CERTA | Sua escolha inteligente";
   const description = product
     ? `${product.description} ${product.stock > 0 ? `${product.stock} ${product.stock === 1 ? "unidade disponível" : "unidades disponíveis"}.` : "Produto indisponível no momento."} Preço: ${formatMoney(product.price)}.`
-    : "Casa de Natal — decoração, presentes e encanto para celebrar a época mais especial do ano.";
-  const image = product ? safeImage(product.image) : "/images/arvore-laponia.webp";
+    : "COMPRA CERTA: encontre seus produtos favoritos em um só lugar. Consulte preços, disponibilidade e condições de compra.";
+  const image = product ? safeImage(product.image) : "/compra-certa-logo.png";
   document.title = title;
   setMeta('meta[name="description"]', "name", "description", description.slice(0, 320));
   setMeta('meta[property="og:type"]', "property", "og:type", product ? "product" : "website");
@@ -210,7 +238,7 @@ function updateSeo(product?: Product) {
   setMeta('meta[property="og:description"]', "property", "og:description", description.slice(0, 320));
   setMeta('meta[property="og:url"]', "property", "og:url", canonicalUrl);
   setMeta('meta[property="og:image"]', "property", "og:image", image ? new URL(image, window.location.origin).href : "");
-  setMeta('meta[property="og:image:alt"]', "property", "og:image:alt", product ? product.name : "Decoração natalina da Casa de Natal");
+  setMeta('meta[property="og:image:alt"]', "property", "og:image:alt", product ? product.name : "Logo COMPRA CERTA");
   setMeta('meta[property="product:price:amount"]', "property", "product:price:amount", product ? product.price.toFixed(2) : "");
   setMeta('meta[property="product:price:currency"]', "property", "product:price:currency", product ? "BRL" : "");
   let canonical = document.head.querySelector<HTMLLinkElement>('link[rel="canonical"]');
@@ -249,6 +277,39 @@ function updateSeo(product?: Product) {
   }
 }
 
+function storeHeaderMarkup(productPage = false) {
+  const sectionUrl = (section: string) => productPage ? `/#${section}` : `#${section}`;
+  const homeAction = productPage ? "product-home-link" : "mobile-nav";
+  return `
+    <div class="announcement"><span aria-hidden="true">✦</span><span>COMPRA CERTA · Sua próxima escolha começa aqui</span><span aria-hidden="true">✦</span></div>
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="brand" href="${productPage ? "/" : "#"}" data-action="${productPage ? "product-home" : "home"}" aria-label="COMPRA CERTA, início">
+          <span class="brand-mark"><img src="/compra-certa-logo.png" alt="" /></span><span class="brand-name">COMPRA <b>CERTA</b><small>SUA ESCOLHA INTELIGENTE</small></span>
+        </a>
+        <nav class="main-nav ${state.mobileMenuOpen ? "is-open" : ""}" id="primary-navigation" aria-label="Navegação principal">
+          <a href="${sectionUrl("colecao")}" data-action="${homeAction}">Início</a><a href="${sectionUrl("categorias")}" data-action="${homeAction}">Categorias</a><a href="${sectionUrl("colecao")}" data-action="${homeAction}">Destaques</a>
+        </nav>
+        <div class="header-actions">
+          <label class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" placeholder="Buscar produtos" value="${e(state.search)}" aria-label="Buscar produtos"></label>
+          <button class="account-button" data-action="admin" aria-label="Acesso administrativo" title="Acesso administrativo"><span class="account-icon" aria-hidden="true">♙</span><span class="account-label">Acesso<small>Administração</small></span></button>
+          <button class="icon-button cart-button" data-action="cart" aria-label="Abrir carrinho com ${cartCount()} ${cartCount() === 1 ? "item" : "itens"}"><svg class="cart-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h2l2.2 11.2h10.6L20 8H6"/><circle cx="9" cy="19" r="1.2"/><circle cx="17" cy="19" r="1.2"/></svg><span class="cart-count">${cartCount()}</span></button>
+          <button class="menu-toggle ${state.mobileMenuOpen ? "is-open" : ""}" data-action="mobile-menu" aria-controls="primary-navigation" aria-expanded="${state.mobileMenuOpen}" aria-label="${state.mobileMenuOpen ? "Fechar menu" : "Abrir menu"}"><span></span><span></span><span></span></button>
+        </div>
+      </div>
+    </header>`;
+}
+
+function storeFooterMarkup(productPage = false) {
+  const categoryUrl = productPage ? "/#categorias" : "#categorias";
+  const categoryAction = productPage ? "product-home-link" : "mobile-nav";
+  return `<footer class="site-footer" id="rodape"><div class="footer-inner">
+    <div class="footer-about"><a class="brand footer-brand" href="/" data-action="product-home" aria-label="COMPRA CERTA, início"><span class="brand-mark"><img src="/compra-certa-logo.png" alt="" /></span><span class="brand-name">COMPRA <b>CERTA</b><small>SUA ESCOLHA INTELIGENTE</small></span></a><p>Confira produtos, valores e disponibilidade atualizados no catálogo.</p></div>
+    <div class="footer-column"><h2>Compra segura</h2><p>${state.paymentConfigured ? "Pagamento Pix processado pelo Mercado Pago." : "As opções de pagamento são informadas no checkout."}</p><p>Consulte entrega e prazo durante a compra.</p></div>
+    <div class="footer-column"><h2>Informações</h2><button class="footer-link" data-action="legal" data-policy="privacy">Privacidade</button><button class="footer-link" data-action="legal" data-policy="terms">Termos de uso</button><a class="footer-link" href="${categoryUrl}" data-action="${categoryAction}">Categorias</a></div>
+  </div><div class="footer-bottom"><span>© ${new Date().getFullYear()} COMPRA CERTA</span><span>Preços e estoque conforme disponibilidade do catálogo.</span></div></footer>`;
+}
+
 async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(path, {
     ...options,
@@ -267,16 +328,16 @@ function persistCart() {
 }
 
 function productCard(product: Product) {
-  const discountPercent = product.compareAt && product.compareAt > product.price
+  const demoOnly = isDemoProduct(product);
+  const discountPercent = !demoOnly && product.compareAt && product.compareAt > product.price
     ? Math.round((product.compareAt - product.price) / product.compareAt * 100)
     : 0;
   const outOfStock = product.stock < 1;
   return `<article class="product-card">
     <button class="product-photo" data-action="product-page" data-id="${e(product.id)}" aria-label="Ver detalhes e fotos de ${e(product.name)}">
       <img src="${e(safeImage(product.image))}" alt="${e(product.name)}" loading="lazy" decoding="async" />
-      <span class="photo-fallback" aria-hidden="true">${["🎄", "✨", "💡", "🌿", "🎅", "✧", "🕯️", "🎁"][state.categories.indexOf(product.category)] || "✦"}</span>
+      <span class="photo-fallback" aria-hidden="true">✦</span>
       ${product.badge ? `<span class="product-badge">${e(product.badge)}</span>` : ""}
-      <span class="photo-category">${e(product.category)}</span>
       <span class="photo-view-hint">Ver produto <span aria-hidden="true">↗</span></span>
       ${product.images.length > 1 ? `<span class="photo-count">${product.images.length} fotos</span>` : ""}
     </button>
@@ -284,42 +345,33 @@ function productCard(product: Product) {
       <div class="product-title-row"><h3><a href="${e(productUrl(product))}" data-action="product-page" data-id="${e(product.id)}">${e(product.name)}</a></h3><span class="stock-dot ${outOfStock ? "empty" : ""}" aria-label="${outOfStock ? "Indisponível" : "Disponível"}"></span></div>
       <p class="product-description">${e(product.description)}</p>
       <div class="product-bottom"><div>
-        ${product.compareAt && product.compareAt > product.price ? `<span class="old-price">${formatMoney(product.compareAt)}</span>` : ""}
+        ${!demoOnly && product.compareAt && product.compareAt > product.price ? `<span class="old-price">${formatMoney(product.compareAt)}</span>` : ""}
         ${discountPercent ? `<span class="discount-label">−${discountPercent}%</span>` : ""}
+        ${demoOnly ? '<span class="demo-price-label">Valor demonstrativo</span>' : ""}
         <strong class="price">${formatMoney(product.price)}</strong>
       </div>
-      <button class="add-button" data-action="add" data-id="${e(product.id)}" ${outOfStock ? "disabled" : ""} aria-label="${outOfStock ? "Produto indisponível" : `Adicionar ${e(product.name)} ao carrinho`}">
-        ${outOfStock ? "Esgotado" : '<span aria-hidden="true">+</span> Adicionar'}
-      </button></div>
-      <p class="stock-label" role="status">${outOfStock ? "Produto indisponível no momento." : `${product.stock} ${product.stock === 1 ? "unidade disponível" : "unidades disponíveis"}`}</p>
+      </div>
+      <div class="product-actions">
+        <button class="add-button" data-action="add" data-id="${e(product.id)}" ${outOfStock || demoOnly ? "disabled" : ""} aria-label="${demoOnly ? "Produto demonstrativo, não disponível para compra" : outOfStock ? "Produto indisponível" : `Adicionar ${e(product.name)} ao carrinho`}">
+          ${demoOnly ? "Somente demonstração" : outOfStock ? "Esgotado" : '<span aria-hidden="true">+</span> Adicionar ao carrinho'}
+        </button>
+        <a class="product-details-link" href="${e(productUrl(product))}" data-action="product-page" data-id="${e(product.id)}">Ver detalhes <span aria-hidden="true">↗</span></a>
+      </div>
+      <p class="stock-label ${demoOnly ? "demo-product-notice" : ""}" role="status">${demoOnly ? "Produto fictício de demonstração — sem venda." : outOfStock ? "Produto indisponível no momento." : `${product.stock} ${product.stock === 1 ? "unidade disponível" : "unidades disponíveis"}`}</p>
     </div>
   </article>`;
 }
 
 function renderProductPage(product: Product) {
+  const demoOnly = isDemoProduct(product);
   const images = product.images.length ? product.images : [product.image];
   const relatedProducts = state.products.filter((item) => item.category === product.category && item.id !== product.id).slice(0, 4);
   const outOfStock = product.stock < 1;
-  const discountPercent = product.compareAt && product.compareAt > product.price
+  const discountPercent = !demoOnly && product.compareAt && product.compareAt > product.price
     ? Math.round((product.compareAt - product.price) / product.compareAt * 100)
     : 0;
   app.innerHTML = `
-    <div class="announcement"><span class="announcement-mark" aria-hidden="true">✦</span><span>Frete grátis na Promoção de Natal</span><span class="announcement-mark" aria-hidden="true">✦</span></div>
-    <header class="site-header">
-      <div class="header-inner">
-        <a class="brand" href="/" data-action="product-home" aria-label="Casa de Natal, início">
-          <span class="brand-mark" aria-hidden="true"><img src="/favicon.svg" alt="" /></span><span class="brand-name">casa <b>de natal</b><small>DECORAÇÃO COM ENCANTO</small></span>
-        </a>
-        <nav class="main-nav ${state.mobileMenuOpen ? "is-open" : ""}" id="primary-navigation" aria-label="Navegação principal">
-          <a href="/#colecao" data-action="product-home-link">Coleção</a><a href="/#colecao" data-action="product-home-link">Categorias</a><a href="/#colecao" data-action="product-home-link">Como comprar</a>
-        </nav>
-        <div class="header-actions">
-          <label class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" placeholder="Buscar produtos" value="${e(state.search)}" aria-label="Buscar produtos"></label>
-          <button class="icon-button cart-button" data-action="cart" aria-label="Abrir sacola com ${cartCount()} ${cartCount() === 1 ? "item" : "itens"}"><svg class="cart-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h2l2.2 11.2h10.6L20 8H6"/><circle cx="9" cy="19" r="1.2"/><circle cx="17" cy="19" r="1.2"/></svg><span class="cart-count">${cartCount()}</span></button>
-          <button class="menu-toggle ${state.mobileMenuOpen ? "is-open" : ""}" data-action="mobile-menu" aria-controls="primary-navigation" aria-expanded="${state.mobileMenuOpen}" aria-label="${state.mobileMenuOpen ? "Fechar menu" : "Abrir menu"}"><span></span><span></span><span></span></button>
-        </div>
-      </div>
-    </header>
+    ${storeHeaderMarkup(true)}
     <main class="product-page">
       <nav class="product-breadcrumb" aria-label="Trilha de navegação">
         <a href="/" data-action="product-home">Início</a><span aria-hidden="true">/</span><a href="/#colecao" data-action="product-home-link">Produtos</a><span aria-hidden="true">/</span><span aria-current="page">${e(product.name)}</span>
@@ -333,40 +385,41 @@ function renderProductPage(product: Product) {
           ${images.length > 1 ? `<div class="product-detail-thumbnails" aria-label="Fotos do produto">${images.map((image, index) => `<button class="product-detail-thumbnail ${index === 0 ? "selected" : ""}" data-action="product-image" data-index="${index}" aria-label="Ver foto ${index + 1} de ${e(product.name)}"><img src="${e(safeImage(image))}" alt="" loading="lazy" decoding="async"/></button>`).join("")}</div>` : ""}
         </div>
         <div class="product-detail-info">
-          <span class="eyebrow dark">${e(product.category)}</span>
+          ${demoOnly ? '<span class="product-demo-badge">DEMONSTRAÇÃO · SEM VENDA</span>' : ""}
           <h1>${e(product.name)}</h1>
           <p class="product-detail-description">${e(product.description)}</p>
           <div class="product-detail-price">
-            ${product.compareAt && product.compareAt > product.price ? `<span class="old-price">${formatMoney(product.compareAt)}</span>` : ""}
+            ${!demoOnly && product.compareAt && product.compareAt > product.price ? `<span class="old-price">${formatMoney(product.compareAt)}</span>` : ""}
             <strong class="price">${formatMoney(product.price)}</strong>
             ${discountPercent ? `<span class="discount-label">-${discountPercent}%</span>` : ""}
+            ${demoOnly ? '<span class="demo-price-label">Valor ilustrativo, sem oferta ou venda</span>' : ""}
           </div>
-          <p class="product-payment-note">${state.paymentConfigured ? "Pagamento via Pix pelo Mercado Pago. O valor final e as condições são apresentados no checkout." : e(state.paymentConfigurationMessage || "Pagamento via Pix pelo Mercado Pago.")}</p>
-          <div class="product-availability ${outOfStock ? "is-out-of-stock" : ""}" role="status">
+          ${!demoOnly && state.paymentConfigured ? `<p class="product-payment-note">Pagamento via Pix pelo Mercado Pago. O valor final e as condições são apresentados no checkout.</p>` : ""}
+          ${demoOnly ? '<p class="demo-product-notice" role="status">Este item fictício está no catálogo apenas para demonstração. Não é possível adicionar ao carrinho ou concluir a compra.</p>' : `<div class="product-availability ${outOfStock ? "is-out-of-stock" : ""}" role="status">
             <span class="stock-dot ${outOfStock ? "empty" : ""}" aria-hidden="true"></span>
             <span>${outOfStock ? "Indisponível no momento" : `${product.stock} ${product.stock === 1 ? "unidade disponível" : "unidades disponíveis"}`}</span>
-          </div>
-          <div class="product-purchase-row">
+          </div>`}
+          ${demoOnly ? '<div class="product-purchase-row"><button class="button button-primary product-add-button" disabled>Compra desativada para demonstração</button></div>' : `<div class="product-purchase-row">
             <div class="product-quantity">
               <button type="button" data-action="product-quantity" data-delta="-1" aria-label="Diminuir quantidade" ${outOfStock ? "disabled" : ""}>−</button>
               <input id="product-quantity" class="product-quantity-value" type="number" min="1" max="${product.stock}" value="1" inputmode="numeric" aria-label="Quantidade" ${outOfStock ? "disabled" : ""}/>
               <button type="button" data-action="product-quantity" data-delta="1" aria-label="Aumentar quantidade" ${outOfStock ? "disabled" : ""}>+</button>
             </div>
-            <button class="button button-primary product-add-button" data-action="product-add" data-id="${e(product.id)}" ${outOfStock ? "disabled" : ""}>Adicionar à sacola</button>
-          </div>
-          <button class="button product-buy-button" data-action="product-buy" data-id="${e(product.id)}" ${outOfStock || !state.paymentConfigured ? "disabled" : ""}>${outOfStock ? "Produto indisponível" : state.paymentConfigured ? "Comprar agora" : "Pagamento indisponível"}</button>
+            <button class="button button-primary product-add-button" data-action="product-add" data-id="${e(product.id)}" ${outOfStock ? "disabled" : ""}>Adicionar ao carrinho</button>
+          </div>`}
+          ${!demoOnly && state.paymentConfigured ? `<button class="button product-buy-button" data-action="product-buy" data-id="${e(product.id)}" ${outOfStock ? "disabled" : ""}>${outOfStock ? "Produto indisponível" : "Comprar agora"}</button>` : ""}
           <div class="product-purchase-information">
-            <article><span aria-hidden="true">✧</span><div><b>Pagamento</b><p>Pix via Mercado Pago. Parcelamento não disponível nesta loja.</p></div></article>
-            <article><span aria-hidden="true">◇</span><div><b>Entrega</b><p>Frete grátis durante a promoção. Consulte o prazo para seu CEP no checkout.</p></div></article>
+            ${demoOnly ? "" : `${state.paymentConfigured ? `<article><span aria-hidden="true">✧</span><div><b>Pagamento</b><p>Pix processado pelo Mercado Pago. Consulte as condições no checkout.</p></div></article>` : ""}
+            <article><span aria-hidden="true">◇</span><div><b>Entrega</b><p>Consulte as condições e o prazo de entrega durante a finalização da compra.</p></div></article>`}
           </div>
         </div>
       </section>
       <section class="product-description-section">
         <span class="eyebrow dark">DETALHES DO PRODUTO</span><h2>Sobre este produto</h2><p>${e(product.description)}</p>
       </section>
-      ${relatedProducts.length ? `<section class="related-products"><div class="section-heading"><div><span class="eyebrow dark">MAIS PARA DESCOBRIR</span><h2>Da categoria <em>${e(product.category)}</em></h2></div><a class="text-link" href="/#colecao" data-action="product-home-link">Ver coleção <span>→</span></a></div><div class="product-grid">${relatedProducts.map(productCard).join("")}</div></section>` : ""}
+      ${relatedProducts.length ? `<section class="related-products"><div class="section-heading"><div><span class="eyebrow dark">MAIS PARA DESCOBRIR</span><h2>Produtos relacionados</h2></div><a class="text-link" href="/#colecao" data-action="product-home-link">Ver produtos <span>→</span></a></div><div class="product-grid">${relatedProducts.map(productCard).join("")}</div></section>` : ""}
     </main>
-    <footer class="product-page-footer"><div class="footer-brand"><span class="brand-name footer-brand-name">casa <b>de natal</b><small>SEU NATAL COMEÇA AQUI</small></span></div></footer>
+    ${storeFooterMarkup(true)}
     <div id="overlay-root"></div>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>`;
   const mainImage = document.querySelector<HTMLImageElement>("#product-main-image");
@@ -377,10 +430,10 @@ function renderProductPage(product: Product) {
 }
 
 function renderProductNotFound() {
-  app.innerHTML = `<main class="product-not-found"><span class="eyebrow dark">CASA DE NATAL</span><h1>Produto não encontrado</h1><p>Este produto não está disponível no catálogo.</p><a class="button button-primary" href="/" data-action="product-home">Voltar à loja</a></main>`;
+  app.innerHTML = `<main class="product-not-found"><span class="eyebrow dark">COMPRA CERTA</span><h1>Produto não encontrado</h1><p>Este produto não está disponível no catálogo.</p><a class="button button-primary" href="/" data-action="product-home">Voltar à loja</a></main>`;
   updateSeo();
-  document.title = "Produto não encontrado | Casa de Natal";
-  setMeta('meta[name="description"]', "name", "description", "Este produto não está disponível no catálogo da Casa de Natal.");
+  document.title = "Produto não encontrado | COMPRA CERTA";
+  setMeta('meta[name="description"]', "name", "description", "Este produto não está disponível no catálogo da COMPRA CERTA.");
   setMeta('meta[name="robots"]', "name", "robots", "noindex, nofollow");
   document.head.querySelector('link[rel="canonical"]')?.remove();
 }
@@ -392,7 +445,12 @@ function navigateToProduct(product: Product) {
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
+function isDemoProduct(product: Product) {
+  return product.badge === DEMO_PRODUCT_BADGE;
+}
+
 function addProductToCart(product: Product, quantity: number) {
+  if (isDemoProduct(product)) return toast("Produto demonstrativo: a compra está desativada.", true);
   if (!Number.isInteger(quantity) || quantity < 1) return toast("Informe uma quantidade válida.", true);
   if (product.stock < 1) return toast("Este produto está indisponível.", true);
   const line = state.cart.find((item) => item.id === product.id);
@@ -402,7 +460,7 @@ function addProductToCart(product: Product, quantity: number) {
   if (line) line.quantity += quantity;
   else state.cart.push({ id: product.id, quantity });
   persistCart();
-  toast("Adicionado à sua sacola.");
+  toast("Adicionado ao carrinho.");
 }
 
 function selectProductImage(product: Product, index: number) {
@@ -440,33 +498,24 @@ function render() {
     const searchMatches = `${product.name} ${product.description} ${product.category}`.toLowerCase().includes(state.search.toLowerCase());
     return categoryMatches && searchMatches;
   });
+  const featuredProducts = uniqueShowcaseProducts(filtered);
   app.innerHTML = `
-    <div class="announcement"><span class="announcement-mark" aria-hidden="true">✦</span><span>Frete grátis na Promoção de Natal</span><span class="announcement-mark" aria-hidden="true">✦</span></div>
-    <header class="site-header">
-      <div class="header-inner">
-        <a class="brand" href="#" data-action="home" aria-label="Casa de Natal, início">
-          <span class="brand-mark" aria-hidden="true"><img src="/favicon.svg" alt="" /></span><span class="brand-name">casa <b>de natal</b><small>DECORAÇÃO COM ENCANTO</small></span>
-        </a>
-        <nav class="main-nav ${state.mobileMenuOpen ? "is-open" : ""}" id="primary-navigation" aria-label="Navegação principal">
-          <a href="#colecao" data-action="mobile-nav">Coleção</a><a href="#colecao" data-action="mobile-nav">Categorias</a><a href="#colecao" data-action="mobile-nav">Como comprar</a><a href="#colecao" data-action="mobile-nav">Ofertas</a>
-        </nav>
-        <div class="header-actions">
-          <label class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" placeholder="Buscar produtos" value="${e(state.search)}" aria-label="Buscar produtos"></label>
-          <button class="icon-button admin-shortcut" data-action="admin" aria-label="Área administrativa" title="Área administrativa">♙</button>
-          <button class="icon-button cart-button" data-action="cart" aria-label="Abrir sacola com ${cartCount()} ${cartCount() === 1 ? "item" : "itens"}"><svg class="cart-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h2l2.2 11.2h10.6L20 8H6"/><circle cx="9" cy="19" r="1.2"/><circle cx="17" cy="19" r="1.2"/></svg><span class="cart-count">${cartCount()}</span></button>
-          <button class="menu-toggle ${state.mobileMenuOpen ? "is-open" : ""}" data-action="mobile-menu" aria-controls="primary-navigation" aria-expanded="${state.mobileMenuOpen}" aria-label="${state.mobileMenuOpen ? "Fechar menu" : "Abrir menu"}"><span></span><span></span><span></span></button>
-        </div>
-      </div>
-    </header>
+    ${storeHeaderMarkup()}
     <main>
-      <section class="collection-section section-wrap" id="colecao">
-        <div class="section-heading collection-heading"><div><span class="eyebrow dark">A CASA DE NATAL APRESENTA</span><h2>${state.activeCategory === "Todos" ? "Encontre seus favoritos" : e(state.activeCategory)}</h2><p>Explore os produtos, confira os detalhes e escolha o que combina com a sua celebração.</p></div>
-          <div class="collection-controls"><select id="category-select" aria-label="Filtrar por categoria"><option>Todos</option>${state.categories.map((category) => `<option ${state.activeCategory === category ? "selected" : ""}>${e(category)}</option>`).join("")}</select><a class="text-link" href="#colecao">Ver coleção <span>→</span></a></div>
-        </div>
-        ${filtered.length ? `<div class="product-grid">${filtered.map(productCard).join("")}</div>` : `<div class="empty-state">Não encontramos produtos com esse filtro. <button class="text-link" data-action="category" data-category="Todos">Ver todos</button></div>`}
+      <section class="hero-banner">
+        <div class="hero-content"><span class="hero-kicker">COMPRA CERTA · SUA ESCOLHA INTELIGENTE</span><h1>Tudo o que você procura <em>em um só lugar!</em></h1><p>Descubra o catálogo, compare detalhes e encontre o produto certo para você.</p><a class="button hero-button" href="#colecao" data-action="mobile-nav">Confira nossos produtos <span aria-hidden="true">→</span></a><span class="hero-note">Produtos, preços e disponibilidade atualizados no catálogo</span></div>
+        <div class="hero-art"><img src="/compra-certa-logo.png" alt="Logo COMPRA CERTA" fetchpriority="high" decoding="async" /></div>
+        <div class="hero-decoration" aria-hidden="true"></div>
+      </section>
+      <section class="category-section section-wrap" id="categorias" aria-labelledby="category-title"><div class="section-heading"><div><span class="eyebrow dark">COMPRA CERTA</span><h2 id="category-title">EXPLORE NOSSAS CATEGORIAS</h2><p>Encontre produtos incríveis para o seu dia a dia!</p></div></div>
+        <div class="category-grid">${STORE_CATEGORIES.map((category, index) => `<button class="category-tile ${state.activeCategory === category ? "is-selected" : ""}" data-action="category" data-category="${e(category)}" aria-label="Filtrar produtos da categoria ${e(category)}"><span class="category-symbol" aria-hidden="true">${["◷", "▣", "⌁", "✧", "◈", "⌂"][index]}</span><span>${e(category)}</span><span class="category-arrow" aria-hidden="true">↗</span></button>`).join("")}</div>
+      </section>
+      <section class="featured-catalog section-wrap" id="colecao" aria-labelledby="featured-products-title">
+        <div class="section-heading"><div><span class="eyebrow">COMPRA CERTA</span><h2 id="featured-products-title">PRODUTOS EM DESTAQUE</h2><p>Descubra ofertas e novidades selecionadas especialmente para você!</p></div></div>
+        ${featuredProducts.length ? `<div class="product-grid">${featuredProducts.map(productCard).join("")}</div>` : `<p class="featured-catalog-empty">No momento, não há produtos atuais com estoque disponível. Confira novamente em breve.</p>`}
       </section>
     </main>
-    <footer class="site-footer"><div class="footer-brand"><span class="brand-name footer-brand-name">casa <b>de natal</b><small>SEU NATAL COMEÇA AQUI</small></span></div></footer>
+    ${storeFooterMarkup()}
     <div id="overlay-root"></div>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>`;
   attachImageFallbacks();
@@ -518,7 +567,7 @@ function checkoutStepHeading(step: number, title: string, id: string) {
 function checkoutOrderSummaryMarkup() {
   const lines = state.cart.map((line) => ({ line, product: findProduct(line.id) })).filter((item) => item.product);
   return `<section class="checkout-order-summary" aria-label="Resumo dos produtos">
-    <div class="checkout-order-summary-heading"><h4>Itens da sacola</h4><strong>${formatMoney(cartSubtotal())}</strong></div>
+    <div class="checkout-order-summary-heading"><h4>Itens do carrinho</h4><strong>${formatMoney(cartSubtotal())}</strong></div>
     <ul>${lines.map(({ line, product }) => `<li>
       <img src="${e(safeImage(product!.image))}" alt="${e(product!.name)}" loading="lazy" decoding="async"/>
       <span class="checkout-summary-product"><b>${e(product!.name)}</b><small>${line.quantity} × ${formatMoney(product!.price)}</small></span>
@@ -563,15 +612,20 @@ function selectGalleryImage(productId: string, index: number) {
 
 function openCart() {
   const lines = state.cart.map((line) => ({ product: findProduct(line.id), line })).filter((item) => item.product);
+  const hasDemoItems = lines.some(({ product }) => isDemoProduct(product!));
   const subtotal = cartSubtotal();
-  showPanel(`<div class="drawer-header"><div><span class="eyebrow dark">SUA SELEÇÃO</span><h2>Sacola <span>(${cartCount()})</span></h2></div><button class="close-button" data-action="close" aria-label="Fechar sacola">×</button></div>
-    ${lines.length ? `<div class="free-shipping-note">✦ Frete grátis em todos os pedidos durante a Promoção de Natal.</div>` : ""}
-    ${lines.length ? `<div class="cart-lines">${lines.map(({ product, line }) => `<article class="cart-line"><img src="${e(safeImage(product!.image))}" alt="${e(product!.name)}" loading="lazy" decoding="async"/><div class="cart-line-info"><b>${e(product!.name)}</b><span>${formatMoney(product!.price)} cada</span><strong class="cart-line-subtotal">Subtotal: ${formatMoney(product!.price * line.quantity)}</strong><div class="quantity-control" aria-label="Quantidade de ${e(product!.name)}"><button data-action="quantity" data-id="${e(product!.id)}" data-delta="-1" aria-label="Diminuir ${e(product!.name)}" ${line.quantity <= 1 ? "disabled" : ""}>−</button><span>${line.quantity}</span><button data-action="quantity" data-id="${e(product!.id)}" data-delta="1" aria-label="Aumentar ${e(product!.name)}" ${line.quantity >= product!.stock ? "disabled" : ""}>+</button></div></div><button class="remove-button" data-action="remove" data-id="${e(product!.id)}" aria-label="Remover ${e(product!.name)} da sacola">×</button></article>`).join("")}</div>
-    <div class="cart-summary"><div><span>Subtotal dos produtos</span><b>${formatMoney(subtotal)}</b></div><div><span>Frete (Promoção de Natal)</span><b>Grátis</b></div><div class="cart-grand-total"><span>Total</span><strong>${formatMoney(subtotal)}</strong></div><p>Condição de frete confirmada no checkout.</p><button class="button button-primary full-button" data-action="checkout">Continuar para entrega <span>→</span></button><button class="cart-continue-button" data-action="close">Continuar comprando</button><div class="secure-note">${state.paymentConfigured ? "✧ Pagamento via Pix pelo Mercado Pago" : `✧ ${e(state.paymentConfigurationMessage || "Configure o acesso ao Mercado Pago.")}`}</div></div>` :  `<div class="cart-empty"><span aria-hidden="true">♧</span><h3>Sua sacola está vazia</h3><p>Explore a coleção e adicione seus produtos favoritos para continuar.</p><button class="button button-primary" data-action="close">Continuar comprando</button></div>`}`, "drawer");
+  showPanel(`<div class="drawer-header"><div><span class="eyebrow dark">SUA SELEÇÃO</span><h2>Carrinho <span>(${cartCount()})</span></h2></div><button class="close-button" data-action="close" aria-label="Fechar carrinho">×</button></div>
+    ${lines.length ? `${hasDemoItems ? "" : `<div class="free-shipping-note">✦ Entrega padrão gratuita.</div>`}` : ""}
+    ${lines.length ? `<div class="cart-lines">${lines.map(({ product, line }) => `<article class="cart-line"><img src="${e(safeImage(product!.image))}" alt="${e(product!.name)}" loading="lazy" decoding="async"/><div class="cart-line-info"><b>${e(product!.name)}</b><span>${isDemoProduct(product!) ? "Valor demonstrativo" : `${formatMoney(product!.price)} cada`}</span><strong class="cart-line-subtotal">${isDemoProduct(product!) ? "Sem venda" : `Subtotal: ${formatMoney(product!.price * line.quantity)}`}</strong>${isDemoProduct(product!) ? "" : `<div class="quantity-control" aria-label="Quantidade de ${e(product!.name)}"><button data-action="quantity" data-id="${e(product!.id)}" data-delta="-1" aria-label="Diminuir ${e(product!.name)}" ${line.quantity <= 1 ? "disabled" : ""}>−</button><span>${line.quantity}</span><button data-action="quantity" data-id="${e(product!.id)}" data-delta="1" aria-label="Aumentar ${e(product!.name)}" ${line.quantity >= product!.stock ? "disabled" : ""}>+</button></div>`}</div><button class="remove-button" data-action="remove" data-id="${e(product!.id)}" aria-label="Remover ${e(product!.name)} da sacola">×</button></article>`).join("")}</div>
+    <div class="cart-summary">${hasDemoItems ? `<p class="demo-product-notice">O carrinho contém produto(s) de demonstração e não pode ser finalizado.</p><button class="button button-primary full-button" disabled>Compra desativada</button>` : `<div><span>Subtotal dos produtos</span><b>${formatMoney(subtotal)}</b></div><div><span>Entrega padrão</span><b>Grátis</b></div><div class="cart-grand-total"><span>Total</span><strong>${formatMoney(subtotal)}</strong></div><p>Consulte as condições de entrega no checkout.</p><button class="button button-primary full-button" data-action="checkout">Continuar para entrega <span>→</span></button><div class="secure-note">${state.paymentConfigured ? "✧ Pagamento via Pix pelo Mercado Pago" : `✧ ${e(state.paymentConfigurationMessage || "Configure o acesso ao Mercado Pago.")}`}</div>`}<button class="cart-continue-button" data-action="close">Continuar comprando</button></div>` :  `<div class="cart-empty"><span aria-hidden="true">♧</span><h3>Seu carrinho está vazio</h3><p>Explore o catálogo e adicione seus produtos favoritos para continuar.</p><button class="button button-primary" data-action="close">Continuar comprando</button></div>`}`, "drawer");
 }
 
 function openCheckout() {
   if (!state.cart.length) return;
+  if (state.cart.some(({ id }) => {
+    const product = findProduct(id);
+    return product && isDemoProduct(product);
+  })) return toast("Remova os produtos de demonstração antes de finalizar a compra.", true);
   checkoutKeyForCurrentCart();
   state.shippingOptions = FREE_SHIPPING_OPTIONS;
   state.selectedShipping = 0;
@@ -582,7 +636,7 @@ function openCheckout() {
   const subtotal = cartSubtotal();
   showPanel(`<div class="modal-heading"><div><span class="eyebrow dark">QUASE LÁ</span><h2>Finalizar pedido</h2></div><button class="close-button" data-action="close" aria-label="Fechar checkout">×</button></div>
     ${checkoutStepsMarkup()}
-    <div class="checkout-disclaimer">${state.paymentConfigured ? "Pague com <b>Pix dentro da Casa de Natal</b>. O QR Code será gerado pelo Mercado Pago para este pedido." : `O checkout está indisponível: ${e(state.paymentConfigurationMessage || "configure o acesso ao Mercado Pago.")} Nenhum pedido ou pagamento será criado.`} Aproveite o frete grátis de Natal!</div>
+    <div class="checkout-disclaimer">${state.paymentConfigured ? "Pague com <b>Pix pelo Mercado Pago</b>. O QR Code será gerado para este pedido." : `O checkout está indisponível: ${e(state.paymentConfigurationMessage || "configure o acesso ao Mercado Pago.")} Nenhum pedido ou pagamento será criado.`} A entrega padrão é gratuita.</div>
     <form id="checkout-form" class="checkout-form">
       <section class="checkout-section" aria-labelledby="checkout-identification-heading">
         ${checkoutStepHeading(1, "Identificação do cliente", "checkout-identification-heading")}
@@ -606,8 +660,8 @@ function openCheckout() {
         ${checkoutStepHeading(5, "Pagamento via Pix", "checkout-payment-heading")}
         <div class="payment-provider-note"><span aria-hidden="true">✦</span><p><b>Pix via Mercado Pago</b><small>O QR Code e o código copia e cola são gerados para este pedido. O status será atualizado após a confirmação do provedor.</small></p></div>
       </section>
-      <div class="coupon-box"><label for="coupon-code">Cupom de desconto</label><div><input id="coupon-code" value="${e(state.couponCode)}" placeholder="Digite seu cupom" autocomplete="off"/><button type="button" class="outline-button" data-action="apply-coupon">Aplicar</button></div><p id="coupon-message" class="field-hint">Use <b>NATAL2026</b> e ganhe 20% de desconto.</p></div>
-      <div class="checkout-total"><span>Produtos</span><b>${formatMoney(subtotal)}</b><span id="discount-label">${state.couponCode ? `Cupom ${e(state.couponCode)}` : "Desconto"}</span><b id="checkout-discount">-${formatMoney(0)}</b><span>Frete (Promoção de Natal)</span><b id="checkout-shipping">Grátis</b><strong>Total estimado</strong><strong id="checkout-total">${formatMoney(subtotal)}</strong></div>
+      <div class="coupon-box"><label for="coupon-code">Cupom de desconto</label><div><input id="coupon-code" value="${e(state.couponCode)}" placeholder="Digite seu cupom" autocomplete="off"/><button type="button" class="outline-button" data-action="apply-coupon">Aplicar</button></div><p id="coupon-message" class="field-hint">Informe um cupom válido, se tiver.</p></div>
+      <div class="checkout-total"><span>Produtos</span><b>${formatMoney(subtotal)}</b><span id="discount-label">${state.couponCode ? `Cupom ${e(state.couponCode)}` : "Desconto"}</span><b id="checkout-discount">-${formatMoney(0)}</b><span>Entrega padrão</span><b id="checkout-shipping">Grátis</b><strong>Total estimado</strong><strong id="checkout-total">${formatMoney(subtotal)}</strong></div>
       <details class="checkout-privacy"><summary>Como usamos seus dados</summary><p>Usamos nome, contato, endereço e itens do pedido para atendimento e entrega. O CPF/CNPJ é enviado ao Mercado Pago para processar o pagamento Pix e não é armazenado pela loja. O CEP informado é consultado no serviço público ViaCEP. Dados de pagamento são processados pelo Mercado Pago, sem armazenamento pela loja. Antes da operação comercial, a loja precisa definir seu canal de privacidade, prazos de retenção e política completa.</p></details>
       <label class="privacy-ack"><input type="checkbox" name="privacyAcknowledged" value="true" required/><span>* Li o aviso de privacidade e estou ciente do uso dos meus dados para processar este pedido.</span></label>
       <div class="checkout-confirmation-note"><b>06 · Confirmação do pedido</b><span>Após continuar, você verá o QR Code Pix e poderá acompanhar o status do pagamento.</span></div>
@@ -616,7 +670,7 @@ function openCheckout() {
 }
 
 function shippingOptionsMarkup() {
-  return `<p class="shipping-hint">Frete grátis nesta promoção. O prazo depende do destino; <a href="https://instagram.com/lojacasadenatal" target="_blank" rel="noreferrer">consulte o atendimento</a> para confirmar a previsão.</p>${state.shippingOptions.map((option, index) => `<label class="shipping-option"><input type="radio" name="shipping" value="${index}" ${index === state.selectedShipping ? "checked" : ""}/><span><b>${e(option.name)}</b><small>${e(option.days)}</small></span><strong>Grátis</strong></label>`).join("")}`;
+  return `<p class="shipping-hint">Confira a opção de entrega e o prazo antes de finalizar seu pedido.</p>${state.shippingOptions.map((option, index) => `<label class="shipping-option"><input type="radio" name="shipping" value="${index}" ${index === state.selectedShipping ? "checked" : ""}/><span><b>${e(option.name)}</b><small>${e(option.days)}</small></span><strong>${formatMoney(option.price)}</strong></label>`).join("")}`;
 }
 
 async function fillAddressFromCep(cep: string) {
@@ -660,7 +714,7 @@ async function openAdmin() {
     renderAdmin();
     return;
   }
-  showPanel(`<div class="modal-heading"><div><span class="eyebrow dark">CASA DE NATAL</span><h2>${session.setupRequired ? "Configurar administração" : "Acesso administrativo"}</h2></div><button class="close-button" data-action="close" aria-label="Fechar">×</button></div>
+  showPanel(`<div class="modal-heading"><div><span class="eyebrow dark">COMPRA CERTA</span><h2>${session.setupRequired ? "Configurar administração" : "Acesso administrativo"}</h2></div><button class="close-button" data-action="close" aria-label="Fechar">×</button></div>
     <p class="admin-intro">${session.setupRequired ? "Crie a primeira conta de administração. Use uma senha forte, com pelo menos 12 caracteres." : "Entre para gerenciar produtos, pedidos e clientes."}</p>
     <form id="admin-login-form" class="stack-form"><label>E-mail<input name="email" type="email" autocomplete="username" required/></label><label>Senha<input name="password" type="password" autocomplete="${session.setupRequired ? "new-password" : "current-password"}" minlength="${session.setupRequired ? "12" : "1"}" maxlength="128" required/></label>
     ${session.setupRequired ? `<p class="privacy-note">A senha é armazenada como hash seguro no servidor. A conta fica protegida por sessão HttpOnly.</p>` : ""}
@@ -672,7 +726,7 @@ function renderAdmin() {
   const data = state.adminData;
   const content = state.adminTab === "products" ? adminProductsMarkup(data.products) :
     state.adminTab === "orders" ? adminOrdersMarkup(data.orders) : adminCustomersMarkup(data.customers);
-  showPanel(`<div class="admin-header"><div><span class="eyebrow dark">CASA DE NATAL</span><h2>Painel da loja</h2></div><div><button class="outline-button" data-action="admin-logout">Sair</button><button class="close-button" data-action="close" aria-label="Fechar">×</button></div></div>
+  showPanel(`<div class="admin-header"><div><span class="eyebrow dark">COMPRA CERTA</span><h2>Painel da loja</h2></div><div><button class="outline-button" data-action="admin-logout">Sair</button><button class="close-button" data-action="close" aria-label="Fechar">×</button></div></div>
     <div class="admin-nav"><button data-action="admin-tab" data-tab="products" class="${state.adminTab === "products" ? "active" : ""}">Produtos</button><button data-action="admin-tab" data-tab="orders" class="${state.adminTab === "orders" ? "active" : ""}">Pedidos <span>${data.orders.length}</span></button><button data-action="admin-tab" data-tab="customers" class="${state.adminTab === "customers" ? "active" : ""}">Clientes <span>${data.customers.length}</span></button></div>
     ${content}`);
 }
@@ -682,13 +736,20 @@ function adminProductRowsMarkup(products: Product[]) {
   const filteredProducts = products.filter((product) =>
     !search || `${product.name} ${product.category} ${product.id}`.toLocaleLowerCase("pt-BR").includes(search)
   );
-  return filteredProducts.map((product) => `<article class="admin-product-row"><img src="${e(safeImage(product.image))}" alt=""/><div class="admin-product-detail"><b>${e(product.name)}</b><small>${e(product.category)}</small></div><span class="admin-product-price">${formatMoney(product.price)}${product.compareAt !== null && product.compareAt > product.price ? `<del>${formatMoney(product.compareAt)}</del>` : ""}</span><span class="${product.stock < 4 ? "low-stock" : ""}">${product.stock} un.</span><span class="admin-product-status ${product.active ? "is-active" : "is-inactive"}">${product.active ? "Ativo" : "Inativo"}</span><button class="outline-button" data-action="edit-product" data-id="${e(product.id)}">Editar</button><button class="outline-button admin-archive-button" data-action="${product.active ? "archive-product" : "delete-product"}" data-id="${e(product.id)}">${product.active ? "Arquivar" : "Excluir"}</button></article>`).join("") || `<p class="empty-state">${search ? "Nenhum produto corresponde à pesquisa." : "Nenhum produto cadastrado."}</p>`;
+  return filteredProducts.map((product) => `<article class="admin-product-row"><img src="${e(safeImage(product.image))}" alt=""/><div class="admin-product-detail"><b>${e(product.name)}</b></div><span class="admin-product-price">${formatMoney(product.price)}${product.compareAt !== null && product.compareAt > product.price ? `<del>${formatMoney(product.compareAt)}</del>` : ""}</span><span class="${product.stock < 4 ? "low-stock" : ""}">${product.stock} un.</span><span class="admin-product-status ${product.active ? "is-active" : "is-inactive"}">${product.active ? "Ativo" : "Inativo"}</span><button class="outline-button" data-action="edit-product" data-id="${e(product.id)}">Editar</button><button class="outline-button admin-archive-button" data-action="${product.active ? "archive-product" : "delete-product"}" data-id="${e(product.id)}">${product.active ? "Arquivar" : "Excluir"}</button></article>`).join("") || `<p class="empty-state">${search ? "Nenhum produto corresponde à pesquisa." : "Nenhum produto cadastrado."}</p>`;
+}
+
+function adminProductCategoryField(product: Product) {
+  if (!state.categories.includes(product.category)) {
+    return `<label>Categoria<select name="category" required><option value="${e(product.category)}" selected>Manter categoria original</option>${state.categories.map((category) => `<option value="${e(category)}">${e(category)}</option>`).join("")}</select><small class="field-hint">Você pode manter a categoria atual ou escolher uma das novas.</small></label>`;
+  }
+  return `<label>Categoria<select name="category" required>${state.categories.map((category) => `<option ${product.category === category ? "selected" : ""}>${e(category)}</option>`).join("")}</select></label>`;
 }
 
 function adminProductsMarkup(products: Product[]) {
   const edit = state.editingProduct;
   return `<div class="admin-content"><div class="admin-section-heading"><div><h3>Catálogo</h3><p>${products.length} produtos cadastrados</p></div><button class="button button-primary" data-action="new-product">+ Novo produto</button></div>
-    ${edit ? `<form id="product-form" class="product-admin-form"><input type="hidden" name="id" value="${e(edit.id)}"/><label>Nome<input name="name" required maxlength="100" value="${e(edit.name)}"/></label><label>Categoria<select name="category" required>${state.categories.map((category) => `<option ${edit.category === category ? "selected" : ""}>${e(category)}</option>`).join("")}</select></label><label>Preço atual (R$)<input name="price" type="text" inputmode="decimal" autocomplete="off" required value="${formatPriceInput(edit.price)}"/></label><label>Preço anterior (opcional)<input name="compareAt" type="text" inputmode="decimal" autocomplete="off" value="${formatPriceInput(edit.compareAt)}"/></label><label>Estoque<input name="stock" type="number" min="0" step="1" required value="${edit.stock}"/></label><label>Selo<input name="badge" maxlength="30" value="${e(edit.badge)}"/></label><label class="span-two">Descrição<textarea name="description" required maxlength="500" rows="3">${e(edit.description)}</textarea></label><label class="product-active-toggle"><input name="active" type="checkbox" ${edit.active ? "checked" : ""}/> Anúncio ativo</label><section class="span-two product-image-field"><h4>Fotografias</h4><div class="product-image-dropzone" data-product-image-dropzone><p>Arraste as imagens até aqui ou selecione arquivos JPG, PNG ou WEBP (máximo 4 MB cada e 12 por produto).</p><button class="outline-button" type="button" data-action="choose-product-images">Selecionar fotografias</button><input id="product-image-files" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" multiple hidden/></div><div class="product-image-list" id="product-image-list">${productImageDraftMarkup()}</div></section><div class="admin-form-actions"><button type="button" class="outline-button" data-action="cancel-product">Cancelar</button><button class="button button-primary" type="submit">Salvar produto</button></div></form>` : ""}
+    ${edit ? `<form id="product-form" class="product-admin-form"><input type="hidden" name="id" value="${e(edit.id)}"/><label>Nome<input name="name" required maxlength="100" value="${e(edit.name)}"/></label>${adminProductCategoryField(edit)}<label>Preço atual (R$)<input name="price" type="text" inputmode="decimal" autocomplete="off" required value="${formatPriceInput(edit.price)}"/></label><label>Preço anterior (opcional)<input name="compareAt" type="text" inputmode="decimal" autocomplete="off" value="${formatPriceInput(edit.compareAt)}"/></label><label>Estoque<input name="stock" type="number" min="0" step="1" required value="${edit.stock}"/></label><label>Selo<input name="badge" maxlength="30" value="${e(edit.badge)}"/></label><label class="span-two">Descrição<textarea name="description" required maxlength="500" rows="3">${e(edit.description)}</textarea></label><label class="product-active-toggle"><input name="active" type="checkbox" ${edit.active ? "checked" : ""}/> Anúncio ativo</label><section class="span-two product-image-field"><h4>Fotografias</h4><div class="product-image-dropzone" data-product-image-dropzone><p>Arraste as imagens até aqui ou selecione arquivos JPG, PNG ou WEBP (máximo 4 MB cada e 12 por produto).</p><button class="outline-button" type="button" data-action="choose-product-images">Selecionar fotografias</button><input id="product-image-files" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" multiple hidden/></div><div class="product-image-list" id="product-image-list">${productImageDraftMarkup()}</div></section><div class="admin-form-actions"><button type="button" class="outline-button" data-action="cancel-product">Cancelar</button><button class="button button-primary" type="submit">Salvar produto</button></div></form>` : ""}
     <label class="admin-product-search">Pesquisar produtos<input id="admin-product-search" type="search" value="${e(state.adminProductSearch)}" placeholder="Nome, categoria ou código"/></label>
     <div class="admin-product-list">${adminProductRowsMarkup(products)}</div></div>`;
 }
@@ -1019,13 +1080,17 @@ app.addEventListener("click", async (event) => {
       menuToggle?.setAttribute("aria-label", "Abrir menu");
     }
     if (action === "home") { event.preventDefault(); window.scrollTo({ top: 0, behavior: "smooth" }); }
-    if (action === "add" || action === "quick-add") {
+    if (action === "add" || action === "quick-add" || action === "quick-buy") {
       const product = findProduct(id || "");
       if (!product || product.stock < 1) return toast("Este produto está indisponível.", true);
+      if (action === "quick-buy" && !state.paymentConfigured) {
+        return toast(state.paymentConfigurationMessage || "O pagamento está temporariamente indisponível.", true);
+      }
       const line = state.cart.find((item) => item.id === product.id);
       if (line && line.quantity >= product.stock) return toast("Você já adicionou todo o estoque disponível.", true);
       if (line) line.quantity++; else state.cart.push({ id: product.id, quantity: 1 });
-      persistCart(); toast("Adicionado à sua sacola ✦");
+      persistCart(); toast("Adicionado ao carrinho.");
+      if (action === "quick-buy") openCheckout();
     }
     if (action === "product-image") {
       const product = productForCurrentRoute();
@@ -1101,6 +1166,12 @@ app.addEventListener("click", async (event) => {
       state.activeCategory = actionElement.dataset.category || "Todos";
       render();
       document.querySelector("#colecao")?.scrollIntoView({ behavior: "smooth" });
+    }
+    if (action === "legal") {
+      const privacyNotice = "Para processar um pedido, a loja utiliza os dados de contato, endereço e itens informados no checkout. O CPF/CNPJ é enviado ao Mercado Pago para processar o pagamento Pix e não é armazenado pela loja. O CEP é consultado no serviço ViaCEP. Os dados de pagamento são processados pelo Mercado Pago. O canal de privacidade, os prazos de retenção e a política completa da loja ainda precisam ser definidos pelo responsável.";
+      const termsNotice = "Os produtos, preços, estoque e descrições são os apresentados no catálogo no momento da compra. O total, o cupom validado e as condições de entrega são exibidos no checkout antes da confirmação. Quando disponível, o pagamento é processado via Pix pelo Mercado Pago; o status do pedido depende da confirmação do provedor.";
+      const isPrivacy = actionElement.dataset.policy === "privacy";
+      showPanel(`<div class="modal-heading"><div><span class="eyebrow dark">COMPRA CERTA</span><h2>${isPrivacy ? "Privacidade" : "Condições de compra"}</h2></div><button class="close-button" data-action="close" aria-label="Fechar">×</button></div><p class="legal-notice">${e(isPrivacy ? privacyNotice : termsNotice)}</p>`);
     }
     if (action === "admin") await openAdmin();
     if (action === "admin-tab") {
@@ -1222,10 +1293,6 @@ app.addEventListener("change", async (event) => {
       target.value = String(bounded);
     }
   }
-  if (target.id === "category-select") {
-    state.activeCategory = target.value;
-    render();
-  }
   if (target.name === "shipping") {
     state.selectedShipping = Number(target.value);
     updateCheckoutTotal();
@@ -1256,6 +1323,10 @@ app.addEventListener("input", (event) => {
   if (target.id === "search-input") {
     state.search = target.value;
     const cursor = target.selectionStart;
+    if (window.location.pathname.startsWith("/produto/")) {
+      history.pushState(null, "", "/#colecao");
+      state.mobileMenuOpen = false;
+    }
     render();
     const replacement = document.querySelector<HTMLInputElement>("#search-input");
     replacement?.focus();
@@ -1293,7 +1364,7 @@ app.addEventListener("input", (event) => {
     state.couponPercent = 0;
     const message = document.querySelector<HTMLElement>("#coupon-message");
     if (message) {
-      message.textContent = "Use NATAL2026 e ganhe 20% de desconto.";
+      message.textContent = "Informe um cupom válido, se tiver.";
       message.classList.remove("field-hint-error");
     }
     updateCheckoutTotal();
@@ -1522,14 +1593,20 @@ async function boot() {
     state.categories = data.categories;
     state.paymentConfigured = data.paymentConfigured;
     state.paymentConfigurationMessage = data.paymentConfigurationMessage;
-    state.cart = state.cart.filter((line) => data.products.some((product) => product.id === line.id));
+    const availableProducts = new Map(data.products.map((product) => [product.id, product]));
+    state.cart = state.cart.flatMap((line) => {
+      const product = availableProducts.get(line.id);
+      if (!product || product.stock < 1) return [];
+      return [{ ...line, quantity: Math.min(line.quantity, product.stock) }];
+    });
+    localStorage.setItem("casa-cart", JSON.stringify(state.cart));
     render();
     if (new URLSearchParams(window.location.search).get("payment_return") === "mercadopago") {
       const params = new URLSearchParams(window.location.search);
       await showMercadoPagoReturn(params.get("external_reference") || "", params.get("payment_id") || params.get("collection_id") || "");
     }
   } catch (error) {
-    app.innerHTML = `<main class="load-error"><h1>Estamos preparando a Casa de Natal</h1><p>${e(error instanceof Error ? error.message : "API indisponível.")}</p><p>Inicie o projeto com <code>npm run dev</code>.</p></main>`;
+    app.innerHTML = `<main class="load-error"><h1>COMPRA CERTA</h1><p>${e(error instanceof Error ? error.message : "API indisponível.")}</p><p>Inicie o projeto com <code>npm run dev</code>.</p></main>`;
   }
 }
 

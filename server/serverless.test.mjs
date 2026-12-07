@@ -216,6 +216,144 @@ test("public store configuration route reports missing Mercado Pago settings", a
   assert.match(result.body.paymentConfigurationMessage, /MERCADOPAGO_ACCESS_TOKEN/);
 });
 
+test("public catalog hides seasonal and out-of-stock products without changing saved records", async (t) => {
+  const rows = [
+    {
+      id: "electronics-available",
+      name: "Fone sem fio",
+      category: "Eletrônicos",
+      description: "Áudio para o dia a dia.",
+      price: "99.9",
+      compare_at: null,
+      stock: 5,
+      image: "https://images.example.com/fone.jpg",
+      badge: "",
+      images_json: ["https://images.example.com/fone.jpg"],
+      active: true
+    },
+    ...[
+      "Guirlanda de Natal Enfeite Natalino Mandala Feliz Natal.",
+      "Guirlanda de Natal Feliz Natal.",
+      "Kit 36 Bolas Natalinas 5 cm para Decoração de Árvore de Natal.",
+      "Pisca-pisca Natalino 500 LEDs Brancos 50 m."
+    ].map((name, index) => ({
+      id: `seasonal-${index}`,
+      name,
+      category: ["Guirlandas", "Guirlandas", "Bolas e enfeites", "Pisca-piscas"][index],
+      description: "Produto sazonal cadastrado.",
+      price: "49.9",
+      compare_at: null,
+      stock: 8,
+      image: `https://images.example.com/seasonal-${index}.jpg`,
+      badge: "",
+      images_json: [`https://images.example.com/seasonal-${index}.jpg`],
+      active: true
+    })),
+    {
+      id: "out-of-stock",
+      name: "Carregador",
+      category: "Eletrônicos",
+      description: "Carregador para celular.",
+      price: "29.9",
+      compare_at: null,
+      stock: 0,
+      image: "https://images.example.com/charger.jpg",
+      badge: "",
+      images_json: ["https://images.example.com/charger.jpg"],
+      active: true
+    },
+    {
+      id: "demonstration-zero-stock",
+      name: "Relógio de demonstração",
+      category: "Relógios",
+      description: "Produto fictício.",
+      price: "129.9",
+      compare_at: null,
+      stock: 0,
+      image: "/images/demo/relogio-premium-black-gold.svg",
+      badge: "DEMONSTRAÇÃO",
+      images_json: ["/images/demo/relogio-premium-black-gold.svg"],
+      active: true
+    }
+  ];
+  const pool = {
+    async query(sql) {
+      assert.match(String(sql), /FROM products WHERE active = TRUE/);
+      return { rowCount: rows.length, rows: rows.filter((product) => product.active) };
+    }
+  };
+  const application = await createApplication({ pool, assertDatabase: false });
+  t.after(() => application.close());
+
+  const result = await call(application, "GET", "/api/store");
+
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.products.map((product) => product.id), ["electronics-available", "demonstration-zero-stock"]);
+  assert.equal(rows.length, 7);
+  assert.equal(result.body.products[1].stock, 0);
+  assert.ok(rows.filter((product) => product.id.startsWith("seasonal-")).every((product) => product.active));
+});
+
+test("demo-only products cannot be used to create an order", async (t) => {
+  const previousSecret = process.env.CRON_SECRET;
+  process.env.CRON_SECRET = "demo-checkout-test-secret";
+  t.after(() => {
+    if (previousSecret === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = previousSecret;
+  });
+  const pool = {
+    async query(sql) {
+      const statement = String(sql);
+      if (statement.includes("INSERT INTO public_api_rate_limits")) {
+        return { rowCount: 1, rows: [{ request_count: 1, window_started_at: new Date() }] };
+      }
+      if (statement.includes("FROM products WHERE active = TRUE")) {
+        return {
+          rowCount: 1,
+          rows: [{
+            id: "demo-watch",
+            name: "Relógio de demonstração",
+            category: "Relógios",
+            description: "Produto fictício.",
+            price: "129.9",
+            compare_at: null,
+            stock: 0,
+            image: "/images/demo/relogio-premium-black-gold.svg",
+            badge: "DEMONSTRAÇÃO",
+            images_json: ["/images/demo/relogio-premium-black-gold.svg"],
+            active: true
+          }]
+        };
+      }
+      assert.fail(`Unexpected SQL in demo checkout test: ${statement}`);
+      return { rowCount: 0, rows: [] };
+    }
+  };
+  const application = await createApplication({ pool, assertDatabase: false });
+  t.after(() => application.close());
+
+  const result = await call(application, "POST", "/api/orders", {
+    body: {
+      customer: { name: "Pessoa Teste", email: "teste@example.com", taxId: "52998224725" },
+      address: {
+        cep: "01001000",
+        street: "Praça da Sé",
+        number: "1",
+        district: "Sé",
+        city: "São Paulo",
+        state: "SP"
+      },
+      items: [{ id: "demo-watch", quantity: 1 }],
+      checkoutKey: "550e8400-e29b-41d4-a716-446655440000",
+      shipping: { id: "standard" },
+      privacyAcknowledged: true
+    }
+  });
+
+  assert.equal(result.status, 400);
+  assert.match(result.body.error, /demonstração/i);
+});
+
 test("public payment-status lookups are rate-limited per client IP", async (t) => {
   const previousSecret = process.env.CRON_SECRET;
   process.env.CRON_SECRET = "rate-limit-test-secret";
@@ -613,7 +751,7 @@ test("admin product API creates products and persists edits without losing uncha
   const newProduct = {
     id: "",
     name: "Produto de teste",
-    category: "Bolas e enfeites",
+    category: "Eletrônicos",
     description: "Descrição do produto de teste.",
     price: 99.99,
     compareAt: null,
@@ -653,8 +791,23 @@ test("admin product API creates products and persists edits without losing uncha
   assert.equal(adminData.body.products.find((product) => product.id === created.body.product.id).images.length, 2);
   const store = await call(application, "GET", "/api/store");
   assert.equal(store.status, 200);
+  assert.deepEqual(store.body.categories, ["Relógios", "Eletrônicos", "Acessórios", "Perfumes e Beleza", "Moda", "Casa e Utilidades"]);
   assert.equal(store.body.products.find((product) => product.id === created.body.product.id).price, 129.5);
   assert.equal(store.body.products.find((product) => product.id === created.body.product.id).images.length, 2);
+  assert.equal(store.body.products.find((product) => product.id === created.body.product.id).category, "Eletrônicos");
+  const legacyCategoryEdit = await call(application, "POST", "/api/admin/products", {
+    cookie,
+    body: {
+      ...newProduct,
+      id: created.body.product.id,
+      category: "Bolas e enfeites",
+      image: uploadedImages[1],
+      images: uploadedImages.slice(1),
+      price: 129.5
+    }
+  });
+  assert.equal(legacyCategoryEdit.status, 200);
+  assert.equal(legacyCategoryEdit.body.product.category, "Bolas e enfeites");
   const deactivated = await call(application, "POST", "/api/admin/products", {
     cookie,
     body: {
@@ -721,7 +874,7 @@ test("admin product API creates products and persists edits without losing uncha
   assert.equal(persistenceFailure.status, 500);
   assert.deepEqual(persistenceFailure.body, { error: "Não foi possível concluir a solicitação." });
   assert.equal(pool.products.get(created.body.product.id).price, "129.5");
-  assert.equal(pool.productUpsertCalls, 5);
+  assert.equal(pool.productUpsertCalls, 6);
 
   const archived = await call(application, "DELETE", `/api/admin/products/${created.body.product.id}`, {
     cookie,

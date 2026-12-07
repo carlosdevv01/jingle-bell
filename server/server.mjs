@@ -59,10 +59,26 @@ import {
 
 const scrypt = promisify(scryptCallback);
 
-const categories = [
+const storefrontCategories = [
+  "Relógios", "Eletrônicos", "Acessórios", "Perfumes e Beleza", "Moda", "Casa e Utilidades"
+];
+const legacyProductCategories = [
   "Árvores de Natal", "Bolas e enfeites", "Pisca-piscas", "Guirlandas",
   "Papai Noel", "Presépios", "Decoração de mesa", "Presentes e lembrancinhas"
 ];
+const productCategories = new Set([...storefrontCategories, ...legacyProductCategories]);
+const seasonalProductPattern = /natal|guirlanda|pisca[\s-]*pisca/i;
+const demoProductBadge = "DEMONSTRAÇÃO";
+
+function isPublicStoreProduct(product) {
+  const searchableContent = [
+    product.name, product.category, product.description, product.image,
+    ...(Array.isArray(product.images) ? product.images : [])
+  ].join(" ");
+  return (Number(product.stock) > 0 || product.badge === demoProductBadge) &&
+    !legacyProductCategories.includes(product.category) &&
+    !seasonalProductPattern.test(searchableContent);
+}
 
 export async function createApplication({
   pool: suppliedPool,
@@ -253,7 +269,7 @@ function safeProduct(product) {
   return {
     id: String(product.id || ""),
     name: String(product.name || "").trim().slice(0, 100),
-    category: categories.includes(product.category) ? product.category : "",
+    category: productCategories.has(product.category) ? product.category : "",
     description: String(product.description || "").trim().slice(0, 500),
     price: Number(product.price),
     compareAt: product.compareAt == null || product.compareAt === "" ? null : Number(product.compareAt),
@@ -316,8 +332,8 @@ async function handleApi(request, response, url) {
   }
   if (method === "GET" && route === "/api/store") {
     return json(response, 200, {
-      products: await getProducts(database, { activeOnly: true }),
-      categories,
+      products: (await getProducts(database, { activeOnly: true })).filter(isPublicStoreProduct),
+      categories: storefrontCategories,
       paymentConfigured: Boolean(getMercadoPagoConfig()),
       paymentConfigurationMessage: getMercadoPagoConfigIssue(),
       shippingConfigured: Boolean(process.env.SHIPPING_API_TOKEN && process.env.SHIPPING_PROVIDER)
@@ -579,7 +595,7 @@ async function handleApi(request, response, url) {
     }
     return json(response, 200, {
       options: [
-        { id: "standard", name: "Entrega padrão — grátis na Promoção de Natal", price: 0, days: "3 a 7 dias, independentemente da região (estimativa)" }
+        { id: "standard", name: "Entrega padrão", price: 0, days: "Prazo estimado conforme a região" }
       ],
       estimate: true
     });
@@ -631,6 +647,9 @@ async function handleApi(request, response, url) {
       const product = products.find((candidate) => candidate.id === productId);
       if (!product || !Number.isInteger(quantity) || quantity < 1) {
         return json(response, 400, { error: "Um produto não está mais disponível na quantidade solicitada. Atualize seu carrinho." });
+      }
+      if (product.badge === demoProductBadge) {
+        return json(response, 400, { error: "Produtos de demonstração não podem ser comprados." });
       }
       orderedItems.push({ id: product.id, name: product.name, quantity, unitPrice: product.price });
     }
@@ -927,7 +946,7 @@ if (isMain) {
   const server = createServer((request, response) => void app.handleRequest(request, response));
   server.on("close", () => void app.close());
   server.listen(port, process.env.HOST || (process.env.NODE_ENV === "production" ? "0.0.0.0" : "127.0.0.1"), () => {
-    console.log(`API Casa de Natal disponível na porta ${port}`);
+    console.log(`API COMPRA CERTA disponível na porta ${port}`);
     void app.startWorkers().catch((error) => {
       console.error("Payment workers failed:", error instanceof Error ? error.name : "UnknownError");
     });

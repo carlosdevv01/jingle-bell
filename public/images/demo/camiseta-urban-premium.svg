@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" role="img" aria-labelledby="title">
+  <title id="title">Ilustração de camiseta preta moderna</title>
+  <defs>
+    <linearGradient id="bg" x2="0" y2="1"><stop stop-color="#e7eceb"/><stop offset="1" stop-color="#cbd4d1"/></linearGradient>
+    <linearGradient id="fabric" x2="1" y2="1"><stop stop-color="#333b39"/><stop offset=".45" stop-color="#171c1b"/><stop offset="1" stop-color="#38413f"/></linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="170%"><feDropShadow dx="0" dy="25" stdDeviation="24" flood-color="#27312e" flood-opacity=".27"/></filter>
+  </defs>
+  <rect width="1000" height="1000" rx="36" fill="url(#bg)"/>
+  <circle cx="500" cy="480" r="340" fill="#fff" opacity=".27"/>
+  <g filter="url(#shadow)">
+    <path d="m364 247 83-42q53 53 106 0l83 42 164 119-91 137-92-54v283q-117 45-234 0V449l-92 54-91-137z" fill="url(#fabric)" stroke="#4a5350" stroke-width="8" stroke-linejoin="round"/>
+    <path d="M447 207q53 53 106 0M443 214q57 68 114 0" fill="none" stroke="#616966" stroke-width="8"/>
+    <path d="M399 584v117m202-117v117" stroke="#88918d" stroke-width="3" opacity=".24"/>
+    <path d="M458 530h84" stroke="#c2b27f" stroke-width="2" opacity=".45"/>
+    <text x="500" y="572" text-anchor="middle" fill="#d2c49b" font-family="Arial,sans-serif" font-size="21" letter-spacing="5" opacity=".9">URBAN</text>
+    <path d="m304 374-44 66m436-66 44 66" stroke="#7b8580" stroke-width="3" opacity=".5"/>
+  </g>
+  <text x="500" y="965" text-anchor="middle" fill="#58615e" font-family="Arial,sans-serif" font-size="24" letter-spacing="5">ILUSTRAÇÃO DEMONSTRATIVA</text>
+</svg>

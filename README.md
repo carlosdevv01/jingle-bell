@@ -1,6 +1,6 @@
-# Casa de Natal
+# COMPRA CERTA
 
-Loja virtual em português com catálogo, carrinho, checkout exclusivamente Pix pelo Mercado Pago e painel administrativo. O runtime usa PostgreSQL; importadores SQLite continuam disponíveis apenas para migrações explicitamente iniciadas.
+Loja virtual em português com catálogo, carrinho, checkout exclusivamente Pix pelo Mercado Pago e painel administrativo. O runtime usa PostgreSQL; importadores SQLite continuam disponíveis apenas para migrações explicitamente iniciadas. A interface Compra Certa preserva o catálogo e as categorias já existentes no backend.
 
 ## Arquitetura
 
@@ -69,6 +69,7 @@ Registros históricos com `PAGBANK`/`pagbank` são preservados como foram gravad
 As demais rotas da loja e da administração continuam disponíveis pelo adaptador `/api/[...path].mjs`. O cron usa `CRON_SECRET`, reconcilia até três pedidos e processa até três jobs da fila por chamada; está agendado a cada cinco minutos. A Vercel executa schedules no deployment Production. O Preview não deve usar banco ou credenciais de Production.
 
 O painel usa `POST /api/admin/product-images` para enviar as imagens ao Blob, `POST /api/admin/products` para criar/editar produtos e `DELETE /api/admin/products/:id` para arquivar. O arquivamento define `active = FALSE`, mantém o registro e remove o anúncio da vitrine pública; pedidos e informações financeiras não são apagados.
+Produtos identificados pelo selo `DEMONSTRAÇÃO` são exibidos como itens fictícios, sem estoque e sem venda: a vitrine os identifica como demonstração e a API de pedidos rejeita tentativas de compra.
 
 ## PostgreSQL e migrations
 
