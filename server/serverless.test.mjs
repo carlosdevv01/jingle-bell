@@ -806,8 +806,19 @@ test("admin product API creates products and persists edits without losing uncha
       price: 129.5
     }
   });
-  assert.equal(legacyCategoryEdit.status, 200);
-  assert.equal(legacyCategoryEdit.body.product.category, "Bolas e enfeites");
+  assert.equal(legacyCategoryEdit.status, 400);
+  const productAfterLegacyEdit = await call(application, "GET", "/api/admin/data", { cookie });
+  assert.equal(productAfterLegacyEdit.body.products.find((product) => product.id === created.body.product.id).category, "Eletrônicos");
+  for (const category of [
+    "Árvores de Natal", "Bolas e enfeites", "Pisca-piscas", "Guirlandas",
+    "Papai Noel", "Presépios", "Decoração de mesa", "Presentes e lembrancinhas"
+  ]) {
+    const rejectedCategory = await call(application, "POST", "/api/admin/products", {
+      cookie,
+      body: { ...newProduct, category }
+    });
+    assert.equal(rejectedCategory.status, 400, `legacy category ${category} must be rejected`);
+  }
   const deactivated = await call(application, "POST", "/api/admin/products", {
     cookie,
     body: {
@@ -874,7 +885,7 @@ test("admin product API creates products and persists edits without losing uncha
   assert.equal(persistenceFailure.status, 500);
   assert.deepEqual(persistenceFailure.body, { error: "Não foi possível concluir a solicitação." });
   assert.equal(pool.products.get(created.body.product.id).price, "129.5");
-  assert.equal(pool.productUpsertCalls, 6);
+  assert.equal(pool.productUpsertCalls, 5);
 
   const archived = await call(application, "DELETE", `/api/admin/products/${created.body.product.id}`, {
     cookie,

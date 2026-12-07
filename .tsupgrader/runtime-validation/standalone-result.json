@@ -1,78 +1,21 @@
 {
   "planHash": "441ad68ebf944e195c3a6e2b581ced47b1cb4b1b5c4e5e97e7bfbd835af868aa",
   "phase": "standalone",
-  "recordedAtUtc": "2026-12-04T05:07:58.9639428Z",
+  "recordedAtUtc": "2026-12-07T00:40:33.8697543Z",
   "retryCount": 0,
   "resetBaseline": false,
   "complete": true,
   "result": {
-    "setupSucceeded": true,
-    "setupDurationMs": 7522,
-    "setupFailureOutput": null,
-    "assertions": [
-      {
-        "name": "build",
-        "kind": "process",
-        "verificationMethod": "exit-code",
-        "passed": true,
-        "timedOut": false,
-        "skipped": false,
-        "skippedReason": null,
-        "exitCode": 0,
-        "outputSample": "npm notice run casa-de-natal@1.0.0 build\r\nnpm notice run tsc --noEmit \u0026\u0026 vite build\r\n\u001B[36mvite v6.4.6 \u001B[32mbuilding for production...\u001B[36m\u001B[39m\r\ntransforming...\r\n\u001B[32m\u2713\u001B[39m 4 modules transformed.\r\nrendering chunks...\r\ncomputing gzip size...\r\n\u001B[2mdist/\u001B[22m\u001B[32mindex.html                 \u001B[39m\u001B[1m\u001B[2m 1.41 kB\u001B[22m\u001B[1m\u001B[22m\u001B[2m \u2502 gzip:  0.58 kB\u001B[22m\r\n\u001B[2mdist/\u001B[22m\u001B[35massets/index-DHDaWCDx.css  \u001B[39m\u001B[1m\u001B[2m52.41 kB\u001B[22m\u001B[1m\u001B[22m\u001B[2m \u2502 gzip: 11.20 kB\u001B[22m\r\n\u001B[2mdist/\u001B[22m\u001B[36massets/index-DkE0AgfD.js   \u001B[39m\u001B[1m\u001B[2m68.84 kB\u001B[22m\u001B[1m\u001B[22m\u001B[2m \u2502 gzip: 19.85 kB\u001B[22m\r\n\u001B[32m\u2713 built in 260ms\u001B[39m\r\n",
-        "durationMs": 2032
-      },
-      {
-        "name": "tests-pass",
-        "kind": "process",
-        "verificationMethod": "test-results",
-        "passed": true,
-        "timedOut": false,
-        "skipped": false,
-        "skippedReason": null,
-        "exitCode": 0,
-        "outputSample": "npm notice run casa-de-natal@1.0.0 test\r\nnpm notice run node --test server/mercadopago.test.mjs server/payment-state.test.mjs server/tax-id.test.mjs server/payment-recovery.test.mjs server/public-rate-limit.test.mjs server/webhook.test.mjs server/webhook-queue.test.mjs server/postgres-migration.test.mjs server/postgres-pool.test.mjs server/postgres-store.test.mjs server/serverless.test.mjs\r\nTAP version 13\r\n# Subtest: payment configuration accepts TEST locally and APP_USR Production credentials\r\nok 1 - payment configuration accepts TEST locally and APP_USR Production credentials\r\n  ---\r\n  duration_ms: 7.0949\r\n  type: \u0027test\u0027\r\n  ...\r\n# Subtest: payment confirmation accepts PIX only\r\nok 2 - payment confirmation accepts PIX only\r\n  ---\r\n  duration_ms: 12.1277\r\n  type: \u0027test\u0027\r\n  ...\r\n# Subtest: webhook signature matches the Mercado Pago manifest and rejects tampering\r\nok 3 - webhook signature matches the Mercado Pago manifest and rejects tampering\r\n  ---\r\n  duration_ms: 4.6534\r\n  type: \u0027test\u0027\r\n  ...\r\n# Subtest: payment lookup uses the authenticated Mercado Pago SDK client\r\nok 4 - payment lookup uses the authenticated Mercado Pago SDK client\r\n  ---\r\n  duration_ms: 0.5276\r\n  type: \u0027test\u0027\r\n  ...\r\n# Subtest: payment recovery searches by the exact external order reference\r\nok 5 - payment recovery searches by the exact external order reference\r\n  ---\r\n  duration_ms: 2.074\r\n  type: \u0027test\u0027\r\n  ...\r\n# Subtest: the Mercado Pago webhook path is the configured notification endpoint\r\nok 6 - the Mercado Pago webhook path is the configured notification endpoint\r\n  ---\r\n  duration_ms: 3.8911\r\n  type: \u0027test\u0027\r\n  ...\r\n# Subtest: Mercado Pago PIX request contains the official PIX fields and external reference\r\nok 7 - Mercado Pago PIX request contains the official PIX fields and external reference\r\n  ---\r\n  duration_ms: 6.1989\r\n  type: \u0027test\u0027\r\n  ...\r\n# Subtest: Mercado Pago PIX creation uses the SDK and idempotency key\r\nok 8 - Mercado Pago PIX creation uses the SDK and idempotency key\r\n  ---\r\n  duration_ms: 0.4906\r\n  type: \u0027test\u0027\r\n  ...\r\n# Subtest: Mercado Pago PIX response is validated before it is stored\r\nok 9 - Mercado Pago PIX response is validated before it is stored\r\n  ---\r\n  duration_ms: 1.4674\r\n  type: \u0027test\u0027\r\n  ...\r\n# Subtest: lost creation response recovers the already-created payment by reference without creating again\r\nok 10 - lost creation response recovers the already-created payment by reference without creating again\r\n  ---\r\n  duration_ms: 2.0242\r\n  type: \u0027test\u0027\r\n  ...\r\n# Subtest: database failure after provider creation leaves a retry able to recover by reference\r\nok 11 - database failure after provider creation leaves a retry able to recover by reference\r\n  ---\r\n  duration_ms: 1.4792\r\n  type: \u0027test\u0027\r\n  ...\r\n# Subtest: every retry passes the same idempotency key and byte-equivalent payload\r\nok 12 - every retry passes the same idempotency key and byte-equivalent payload\r\n  ---\r\n  duration_ms: 4.0652\r\n  type: \u0027test\u0027\r\n  ...\r\n# Subtest: scheduled recovery finds unlinked provider payments and saves their IDs\r\nok 13 - scheduled recovery finds unlinked provider payments and saves their IDs\r\n  ---\r\n  duration_ms: 1.1606\r\n  type: \u0027test\u0027\r\n  ...\r\n# Subtest: scheduled recovery does not expire an order while provider lookup is unavailable\r\nok 14 - scheduled recovery does not expire an order while provider lookup is unavailable\r\n  ---\r\n  duration_ms: 0.6885\r\n  type: \u0027test\u0027\r\n  ...\r\n# Subtest: confirmed expiry releases stock once after provider lookup returns no payment\r\nok 15 - confirmed expiry releases stock once after provider lookup returns no payment\r\n  ---\r\n  duration_ms: 0.8313\r\n  type: \u0027test\u0027\r\n  ...\r\n# Subtest: multiple payments with one external reference are not selected automatically\r\nok 16 - multiple payments with one external reference are not selected automatically\r\n  ---\r\n  duration_ms: 0.477\r\n  type: \u0027test\u0027\r\n  ...\r\n# Subtest: Mercado Pago status changes require the matching order and PIX method\r\nok 17 - Mercado Pago status changes require the matching order and PIX method\r\n  ---\r\n  duration_ms: 5.9108\r\n  type: \u0027test\u0027\r\n  ...\r\n# Subt\n\u2026[truncated]",
-        "durationMs": 2104,
-        "testResults": {
-          "testFramework": "unknown",
-          "runnerDetectedFrom": "none",
-          "testsTotal": 0,
-          "testsPassed": 0,
-          "testsFailed": 0,
-          "testsSkipped": 0,
-          "parseFailed": true
-        }
-      }
-    ],
+    "setupSucceeded": false,
+    "setupDurationMs": 7834,
+    "setupFailureOutput": "setup step 0 \u0027npm\u0027 failed (exit=-4048, timedOut=False)\r\nnpm error code EPERM\r\nnpm error syscall unlink\r\nnpm error path C:\\Documentos\\Natal\\node_modules\\@esbuild\\win32-x64\\esbuild.exe\r\nnpm error errno -4048\r\nnpm error [Error: EPERM: operation not permitted, unlink \u0027C:\\Documentos\\Natal\\node_modules\\@esbuild\\win32-x64\\esbuild.exe\u0027] {\r\nnpm error   errno: -4048,\r\nnpm error   code: \u0027EPERM\u0027,\r\nnpm error   syscall: \u0027unlink\u0027,\r\nnpm error   path: \u0027C:\\\\Documentos\\\\Natal\\\\node_modules\\\\@esbuild\\\\win32-x64\\\\esbuild.exe\u0027\r\nnpm error }\r\nnpm error\r\nnpm error The operation was rejected by your operating system.\r\nnpm error It\u0027s possible that the file was already in use (by a text editor or antivirus), or that you lack permissions to access it.\r\nnpm error\r\nnpm error If you believe this might be a permissions issue, please double-check the permissions of the file and its containing directories, or try running the command again as root/Administrator.\r\nnpm error A complete log of this run can be found in: C:\\Users\\noteb\\AppData\\Local\\npm-cache\\_logs\\2026-12-07T00_40_27_545Z-debug-0.log\r\n",
+    "assertions": [],
     "executions": [
       {
         "source": "setup[0]",
         "resolvedExecutable": "C:\\Users\\noteb\\AppData\\Roaming\\npm\\npm.CMD",
         "args": [
           "ci"
-        ],
-        "cwd": "C:\\Documentos\\Natal",
-        "env": {},
-        "prependPath": [],
-        "platform": "win32"
-      },
-      {
-        "source": "build",
-        "resolvedExecutable": "C:\\Users\\noteb\\AppData\\Roaming\\npm\\npm.CMD",
-        "args": [
-          "run",
-          "build"
-        ],
-        "cwd": "C:\\Documentos\\Natal",
-        "env": {},
-        "prependPath": [],
-        "platform": "win32"
-      },
-      {
-        "source": "tests-pass",
-        "resolvedExecutable": "C:\\Users\\noteb\\AppData\\Roaming\\npm\\npm.CMD",
-        "args": [
-          "test"
         ],
         "cwd": "C:\\Documentos\\Natal",
         "env": {},

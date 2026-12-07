@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { put as putBlob } from "@vercel/blob";
+import PRODUCT_CATEGORIES from "../shared/product-categories.json" with { type: "json" };
 import {
   createMercadoPagoPixPayment,
   fetchMercadoPagoPayment,
@@ -59,14 +60,7 @@ import {
 
 const scrypt = promisify(scryptCallback);
 
-const storefrontCategories = [
-  "Relógios", "Eletrônicos", "Acessórios", "Perfumes e Beleza", "Moda", "Casa e Utilidades"
-];
-const legacyProductCategories = [
-  "Árvores de Natal", "Bolas e enfeites", "Pisca-piscas", "Guirlandas",
-  "Papai Noel", "Presépios", "Decoração de mesa", "Presentes e lembrancinhas"
-];
-const productCategories = new Set([...storefrontCategories, ...legacyProductCategories]);
+const productCategories = new Set(PRODUCT_CATEGORIES);
 const seasonalProductPattern = /natal|guirlanda|pisca[\s-]*pisca/i;
 const demoProductBadge = "DEMONSTRAÇÃO";
 
@@ -75,8 +69,8 @@ function isPublicStoreProduct(product) {
     product.name, product.category, product.description, product.image,
     ...(Array.isArray(product.images) ? product.images : [])
   ].join(" ");
-  return (Number(product.stock) > 0 || product.badge === demoProductBadge) &&
-    !legacyProductCategories.includes(product.category) &&
+  return productCategories.has(product.category) &&
+    (Number(product.stock) > 0 || product.badge === demoProductBadge) &&
     !seasonalProductPattern.test(searchableContent);
 }
 
@@ -333,7 +327,7 @@ async function handleApi(request, response, url) {
   if (method === "GET" && route === "/api/store") {
     return json(response, 200, {
       products: (await getProducts(database, { activeOnly: true })).filter(isPublicStoreProduct),
-      categories: storefrontCategories,
+      categories: PRODUCT_CATEGORIES,
       paymentConfigured: Boolean(getMercadoPagoConfig()),
       paymentConfigurationMessage: getMercadoPagoConfigIssue(),
       shippingConfigured: Boolean(process.env.SHIPPING_API_TOKEN && process.env.SHIPPING_PROVIDER)

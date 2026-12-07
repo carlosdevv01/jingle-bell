@@ -1,3 +1,4 @@
+import PRODUCT_CATEGORIES from "../shared/product-categories.json";
 import "./style.css";
 
 type Product = {
@@ -26,7 +27,7 @@ type ProductImageDraft = {
 
 type CartLine = { id: string; quantity: number };
 type ShippingOption = { id: string; name: string; price: number; days: string };
-type StoreData = { products: Product[]; categories: string[]; paymentConfigured: boolean; paymentConfigurationMessage: string; shippingConfigured: boolean };
+type StoreData = { products: Product[]; paymentConfigured: boolean; paymentConfigurationMessage: string; shippingConfigured: boolean };
 type AdminData = { products: Product[]; orders: Order[]; customers: Customer[] };
 type Customer = { name: string; email: string; phone: string };
 type Order = {
@@ -46,9 +47,6 @@ type Order = {
   trackingCode?: string | null;
 };
 
-const STORE_CATEGORIES = [
-  "Relógios", "Eletrônicos", "Acessórios", "Perfumes e Beleza", "Moda", "Casa e Utilidades"
-];
 const DEMO_PRODUCT_BADGE = "DEMONSTRAÇÃO";
 const FREE_SHIPPING_OPTIONS: ShippingOption[] = [
   { id: "standard", name: "Entrega padrão", price: 0, days: "Consulte o prazo para seu CEP" }
@@ -61,12 +59,10 @@ let lastCepLookup = "";
 let pixPaymentPollTimer: number | undefined;
 const state: {
   products: Product[];
-  categories: string[];
   paymentConfigured: boolean;
   paymentConfigurationMessage: string;
   cart: CartLine[];
   checkoutKey: string;
-  activeCategory: string;
   search: string;
   adminProductSearch: string;
   mobileMenuOpen: boolean;
@@ -81,12 +77,10 @@ const state: {
   editingProduct: Product | null;
 } = {
   products: [],
-  categories: [],
   paymentConfigured: false,
   paymentConfigurationMessage: "",
   cart: initialCart,
   checkoutKey: "",
-  activeCategory: "Todos",
   search: "",
   adminProductSearch: "",
   mobileMenuOpen: false,
@@ -288,7 +282,7 @@ function storeHeaderMarkup(productPage = false) {
           <span class="brand-mark"><img src="/compra-certa-logo.png" alt="" /></span><span class="brand-name">COMPRA <b>CERTA</b><small>SUA ESCOLHA INTELIGENTE</small></span>
         </a>
         <nav class="main-nav ${state.mobileMenuOpen ? "is-open" : ""}" id="primary-navigation" aria-label="Navegação principal">
-          <a href="${sectionUrl("colecao")}" data-action="${homeAction}">Início</a><a href="${sectionUrl("categorias")}" data-action="${homeAction}">Categorias</a><a href="${sectionUrl("colecao")}" data-action="${homeAction}">Destaques</a>
+          <a href="${sectionUrl("colecao")}" data-action="${homeAction}">Início</a><a href="${sectionUrl("colecao")}" data-action="${homeAction}">Produtos</a><a href="${sectionUrl("colecao")}" data-action="${homeAction}">Destaques</a>
         </nav>
         <div class="header-actions">
           <label class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" placeholder="Buscar produtos" value="${e(state.search)}" aria-label="Buscar produtos"></label>
@@ -300,14 +294,13 @@ function storeHeaderMarkup(productPage = false) {
     </header>`;
 }
 
-function storeFooterMarkup(productPage = false) {
-  const categoryUrl = productPage ? "/#categorias" : "#categorias";
-  const categoryAction = productPage ? "product-home-link" : "mobile-nav";
-  return `<footer class="site-footer" id="rodape"><div class="footer-inner">
-    <div class="footer-about"><a class="brand footer-brand" href="/" data-action="product-home" aria-label="COMPRA CERTA, início"><span class="brand-mark"><img src="/compra-certa-logo.png" alt="" /></span><span class="brand-name">COMPRA <b>CERTA</b><small>SUA ESCOLHA INTELIGENTE</small></span></a><p>Confira produtos, valores e disponibilidade atualizados no catálogo.</p></div>
-    <div class="footer-column"><h2>Compra segura</h2><p>${state.paymentConfigured ? "Pagamento Pix processado pelo Mercado Pago." : "As opções de pagamento são informadas no checkout."}</p><p>Consulte entrega e prazo durante a compra.</p></div>
-    <div class="footer-column"><h2>Informações</h2><button class="footer-link" data-action="legal" data-policy="privacy">Privacidade</button><button class="footer-link" data-action="legal" data-policy="terms">Termos de uso</button><a class="footer-link" href="${categoryUrl}" data-action="${categoryAction}">Categorias</a></div>
-  </div><div class="footer-bottom"><span>© ${new Date().getFullYear()} COMPRA CERTA</span><span>Preços e estoque conforme disponibilidade do catálogo.</span></div></footer>`;
+function storeFooterMarkup() {
+  return `<footer class="site-footer" id="rodape">
+    <a class="footer-brand" href="/" data-action="product-home" aria-label="COMPRA CERTA, início">
+      <img class="footer-logo" src="/compra-certa-logo.png" alt="" />
+      <span class="footer-brand-name"><b>COMPRA CERTA</b><small>SUA ESCOLHA INTELIGENTE</small></span>
+    </a>
+  </footer>`;
 }
 
 async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -419,7 +412,7 @@ function renderProductPage(product: Product) {
       </section>
       ${relatedProducts.length ? `<section class="related-products"><div class="section-heading"><div><span class="eyebrow dark">MAIS PARA DESCOBRIR</span><h2>Produtos relacionados</h2></div><a class="text-link" href="/#colecao" data-action="product-home-link">Ver produtos <span>→</span></a></div><div class="product-grid">${relatedProducts.map(productCard).join("")}</div></section>` : ""}
     </main>
-    ${storeFooterMarkup(true)}
+    ${storeFooterMarkup()}
     <div id="overlay-root"></div>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>`;
   const mainImage = document.querySelector<HTMLImageElement>("#product-main-image");
@@ -493,23 +486,14 @@ function render() {
     return;
   }
   updateSeo();
-  const filtered = state.products.filter((product) => {
-    const categoryMatches = state.activeCategory === "Todos" || product.category === state.activeCategory;
-    const searchMatches = `${product.name} ${product.description} ${product.category}`.toLowerCase().includes(state.search.toLowerCase());
-    return categoryMatches && searchMatches;
-  });
+  const filtered = state.products.filter((product) =>
+    PRODUCT_CATEGORIES.includes(product.category) &&
+    `${product.name} ${product.description} ${product.category}`.toLowerCase().includes(state.search.toLowerCase())
+  );
   const featuredProducts = uniqueShowcaseProducts(filtered);
   app.innerHTML = `
     ${storeHeaderMarkup()}
     <main>
-      <section class="hero-banner">
-        <div class="hero-content"><span class="hero-kicker">COMPRA CERTA · SUA ESCOLHA INTELIGENTE</span><h1>Tudo o que você procura <em>em um só lugar!</em></h1><p>Descubra o catálogo, compare detalhes e encontre o produto certo para você.</p><a class="button hero-button" href="#colecao" data-action="mobile-nav">Confira nossos produtos <span aria-hidden="true">→</span></a><span class="hero-note">Produtos, preços e disponibilidade atualizados no catálogo</span></div>
-        <div class="hero-art"><img src="/compra-certa-logo.png" alt="Logo COMPRA CERTA" fetchpriority="high" decoding="async" /></div>
-        <div class="hero-decoration" aria-hidden="true"></div>
-      </section>
-      <section class="category-section section-wrap" id="categorias" aria-labelledby="category-title"><div class="section-heading"><div><span class="eyebrow dark">COMPRA CERTA</span><h2 id="category-title">EXPLORE NOSSAS CATEGORIAS</h2><p>Encontre produtos incríveis para o seu dia a dia!</p></div></div>
-        <div class="category-grid">${STORE_CATEGORIES.map((category, index) => `<button class="category-tile ${state.activeCategory === category ? "is-selected" : ""}" data-action="category" data-category="${e(category)}" aria-label="Filtrar produtos da categoria ${e(category)}"><span class="category-symbol" aria-hidden="true">${["◷", "▣", "⌁", "✧", "◈", "⌂"][index]}</span><span>${e(category)}</span><span class="category-arrow" aria-hidden="true">↗</span></button>`).join("")}</div>
-      </section>
       <section class="featured-catalog section-wrap" id="colecao" aria-labelledby="featured-products-title">
         <div class="section-heading"><div><span class="eyebrow">COMPRA CERTA</span><h2 id="featured-products-title">PRODUTOS EM DESTAQUE</h2><p>Conheça os produtos disponíveis em cada categoria.</p></div></div>
         ${featuredProducts.length ? `<div class="product-grid">${featuredProducts.map(productCard).join("")}</div>` : `<p class="featured-catalog-empty">No momento, não há produtos atuais com estoque disponível. Confira novamente em breve.</p>`}
@@ -740,10 +724,9 @@ function adminProductRowsMarkup(products: Product[]) {
 }
 
 function adminProductCategoryField(product: Product) {
-  if (!state.categories.includes(product.category)) {
-    return `<label>Categoria<select name="category" required><option value="${e(product.category)}" selected>Manter categoria original</option>${state.categories.map((category) => `<option value="${e(category)}">${e(category)}</option>`).join("")}</select><small class="field-hint">Você pode manter a categoria atual ou escolher uma das novas.</small></label>`;
-  }
-  return `<label>Categoria<select name="category" required>${state.categories.map((category) => `<option ${product.category === category ? "selected" : ""}>${e(category)}</option>`).join("")}</select></label>`;
+  const currentCategoryIsValid = PRODUCT_CATEGORIES.includes(product.category);
+  const categoryPlaceholder = currentCategoryIsValid ? "" : '<option value="" selected disabled>Selecione uma categoria</option>';
+  return `<label>Categoria<select name="category" required>${categoryPlaceholder}${PRODUCT_CATEGORIES.map((category) => `<option value="${e(category)}" ${product.category === category ? "selected" : ""}>${e(category)}</option>`).join("")}</select></label>`;
 }
 
 function adminProductsMarkup(products: Product[]) {
@@ -1162,11 +1145,6 @@ app.addEventListener("click", async (event) => {
       }, 2500);
       toast("Código Pix copiado.");
     }
-    if (action === "category") {
-      state.activeCategory = actionElement.dataset.category || "Todos";
-      render();
-      document.querySelector("#colecao")?.scrollIntoView({ behavior: "smooth" });
-    }
     if (action === "legal") {
       const privacyNotice = "Para processar um pedido, a loja utiliza os dados de contato, endereço e itens informados no checkout. O CPF/CNPJ é enviado ao Mercado Pago para processar o pagamento Pix e não é armazenado pela loja. O CEP é consultado no serviço ViaCEP. Os dados de pagamento são processados pelo Mercado Pago. O canal de privacidade, os prazos de retenção e a política completa da loja ainda precisam ser definidos pelo responsável.";
       const termsNotice = "Os produtos, preços, estoque e descrições são os apresentados no catálogo no momento da compra. O total, o cupom validado e as condições de entrega são exibidos no checkout antes da confirmação. Quando disponível, o pagamento é processado via Pix pelo Mercado Pago; o status do pedido depende da confirmação do provedor.";
@@ -1181,7 +1159,7 @@ app.addEventListener("click", async (event) => {
       renderAdmin();
     }
     if (action === "new-product") {
-      state.editingProduct = { id: "", name: "", category: state.categories[0], description: "", price: 0, compareAt: null, stock: 0, image: "", images: [], active: true, badge: "" };
+      state.editingProduct = { id: "", name: "", category: PRODUCT_CATEGORIES[0], description: "", price: 0, compareAt: null, stock: 0, image: "", images: [], active: true, badge: "" };
       loadAdminProductImages(null);
       renderAdmin();
     }
@@ -1590,7 +1568,6 @@ async function boot() {
   try {
     const data = await api<StoreData>("/api/store");
     state.products = data.products;
-    state.categories = data.categories;
     state.paymentConfigured = data.paymentConfigured;
     state.paymentConfigurationMessage = data.paymentConfigurationMessage;
     const availableProducts = new Map(data.products.map((product) => [product.id, product]));
