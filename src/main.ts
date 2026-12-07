@@ -236,7 +236,7 @@ function updateSeo(product?: Product) {
   const description = product
     ? `${product.description} ${product.stock > 0 ? `${product.stock} ${product.stock === 1 ? "unidade disponível" : "unidades disponíveis"}.` : "Produto indisponível no momento."} Preço: ${formatMoney(product.price)}.`
     : "COMPRA CERTA: encontre seus produtos favoritos em um só lugar. Consulte preços, disponibilidade e condições de compra.";
-  const image = product ? safeImage(product.image) : "/compra-certa-logo.png";
+  const image = product ? safeImage(product.image) : "";
   document.title = title;
   setMeta('meta[name="description"]', "name", "description", description.slice(0, 320));
   setMeta('meta[property="og:type"]', "property", "og:type", product ? "product" : "website");
@@ -244,7 +244,7 @@ function updateSeo(product?: Product) {
   setMeta('meta[property="og:description"]', "property", "og:description", description.slice(0, 320));
   setMeta('meta[property="og:url"]', "property", "og:url", canonicalUrl);
   setMeta('meta[property="og:image"]', "property", "og:image", image ? new URL(image, window.location.origin).href : "");
-  setMeta('meta[property="og:image:alt"]', "property", "og:image:alt", product ? product.name : "Logo COMPRA CERTA");
+  setMeta('meta[property="og:image:alt"]', "property", "og:image:alt", product ? product.name : "COMPRA CERTA");
   setMeta('meta[property="product:price:amount"]', "property", "product:price:amount", product ? product.price.toFixed(2) : "");
   setMeta('meta[property="product:price:currency"]', "property", "product:price:currency", product ? "BRL" : "");
   let canonical = document.head.querySelector<HTMLLinkElement>('link[rel="canonical"]');
@@ -291,7 +291,7 @@ function storeHeaderMarkup(productPage = false) {
     <header class="site-header">
       <div class="header-inner">
         <a class="brand" href="${productPage ? "/" : "#"}" data-action="${productPage ? "product-home" : "home"}" aria-label="COMPRA CERTA, início">
-          <span class="brand-mark"><img src="/compra-certa-logo.png" alt="" /></span><span class="brand-name">COMPRA <b>CERTA</b><small>SUA ESCOLHA INTELIGENTE</small></span>
+          <span class="brand-name">COMPRA <b>CERTA</b><small>SUA ESCOLHA INTELIGENTE</small></span>
         </a>
         <nav class="main-nav ${state.mobileMenuOpen ? "is-open" : ""}" id="primary-navigation" aria-label="Navegação principal">
           <a href="${sectionUrl("colecao")}" data-action="${homeAction}">Início</a><a href="${sectionUrl("colecao")}" data-action="${homeAction}">Produtos</a><a href="${sectionUrl("colecao")}" data-action="${homeAction}">Destaques</a>
@@ -309,7 +309,6 @@ function storeHeaderMarkup(productPage = false) {
 function storeFooterMarkup() {
   return `<footer class="site-footer" id="rodape">
     <a class="footer-brand" href="/" data-action="product-home" aria-label="COMPRA CERTA, início">
-      <img class="footer-logo" src="/compra-certa-logo.png" alt="" />
       <span class="footer-brand-name"><b>COMPRA CERTA</b><small>SUA ESCOLHA INTELIGENTE</small></span>
     </a>
   </footer>`;
@@ -743,7 +742,7 @@ function marketingProducts(products: Product[]) {
 }
 
 function marketingProductImages(product: Product) {
-  return [...new Set([product.image, ...product.images].map(safeImage).filter(Boolean))];
+  return [...new Set([product.image].map(safeImage).filter(Boolean))];
 }
 
 function marketingMarkup(products: Product[]) {
@@ -758,93 +757,15 @@ function marketingMarkup(products: Product[]) {
   const product = eligible.find((item) => item.id === state.marketingProductId)!;
   const images = marketingProductImages(product);
   state.marketingImageIndex = Math.min(state.marketingImageIndex, images.length - 1);
-  const productLink = new URL(productUrl(product), "https://compracerta.website").href;
-  const hashtags = [...new Set([product.name, product.category, "CompraCerta"]
-    .map((tag) => slugify(tag).replace(/-/g, ""))
-    .filter(Boolean))].map((tag) => `#${tag}`).join(" ");
-  const caption = `✨ ${product.name}\n\n${product.description}\n\nPor ${formatMoney(product.price)}.\n\nCompre agora: ${productLink}\n\n${hashtags}`;
-  return `<div class="admin-content marketing-content"><div class="admin-section-heading"><div><h3>Publicações com foto</h3><p>Crie uma imagem promocional vertical 9:16 com dados reais do catálogo.</p></div></div>
+  const caption = `${product.name}\n\n${product.description}`;
+  return `<div class="admin-content marketing-content"><div class="admin-section-heading"><div><h3>Publicações com foto</h3><p>Prepare a foto de capa do produto sem textos ou elementos extras.</p></div></div>
     <div class="marketing-layout"><section class="marketing-controls"><label>Produto<select id="marketing-product">${eligible.map((item) => `<option value="${e(item.id)}" ${item.id === product.id ? "selected" : ""}>${e(item.name)} — ${formatMoney(item.price)}</option>`).join("")}</select></label>
-      <fieldset class="marketing-photo-picker"><legend>Escolha uma fotografia original</legend><div class="marketing-photo-options">${images.map((image, index) => `<button type="button" class="marketing-photo-option ${index === state.marketingImageIndex ? "selected" : ""}" data-action="marketing-image" data-index="${index}" aria-label="Usar fotografia ${index + 1}" aria-pressed="${index === state.marketingImageIndex}"><img src="${e(image)}" alt="Fotografia original ${index + 1} de ${e(product.name)}"/></button>`).join("")}</div></fieldset>
+      <div class="marketing-cover"><span>Foto de capa</span><img src="${e(images[0])}" alt="Capa de ${e(product.name)}"/></div>
       <label>Legenda sugerida<textarea id="marketing-caption" readonly rows="7">${e(caption)}</textarea></label>
-      <p class="marketing-note">A imagem do produto é mantida sem filtros nem recortes. A arte inclui apenas a identidade Compra Certa, o nome, o preço atual e a chamada de compra.</p>
+      <p class="marketing-note">A imagem exportada contém somente a foto de capa. O título e a descrição ficam na legenda.</p>
       <div class="marketing-actions"><button class="outline-button" type="button" data-action="copy-marketing-caption">Copiar legenda</button><button class="button button-primary" type="button" data-action="download-marketing-art" disabled>Baixar arte PNG</button><button class="outline-button" type="button" data-action="open-tiktok">Abrir TikTok para publicar</button></div>
       <p id="marketing-status" class="marketing-status" role="status">Preparando a arte...</p></section>
-      <section class="marketing-preview"><span class="eyebrow dark">PRÉVIA 9:16 · ÁREA SEGURA DO TIKTOK</span><div class="marketing-preview-stage"><canvas id="marketing-art-canvas" width="1080" height="1920" aria-label="Arte promocional 1080 por 1920 pixels"></canvas><span class="tiktok-mask tiktok-mask-top" aria-hidden="true"></span><span class="tiktok-mask tiktok-mask-bottom" aria-hidden="true"></span><span class="tiktok-mask tiktok-mask-left" aria-hidden="true"></span><span class="tiktok-mask tiktok-mask-right" aria-hidden="true"></span></div></section></div></div>`;
-}
-
-function canvasTextLines(context: CanvasRenderingContext2D, text: string, maxWidth: number) {
-  const lines: string[] = [];
-  let line = "";
-  for (const word of text.trim().split(/\s+/)) {
-    if (context.measureText(word).width > maxWidth) {
-      for (const character of word) {
-        const candidate = line + character;
-        if (context.measureText(candidate).width > maxWidth && line) {
-          lines.push(line);
-          line = character;
-        } else {
-          line = candidate;
-        }
-      }
-      continue;
-    }
-    const candidate = line ? `${line} ${word}` : word;
-    if (context.measureText(candidate).width > maxWidth && line) {
-      lines.push(line);
-      line = word;
-    } else {
-      line = candidate;
-    }
-  }
-  if (line) lines.push(line);
-  return lines;
-}
-
-function drawFittedCanvasText(
-  context: CanvasRenderingContext2D,
-  text: string,
-  centerX: number,
-  top: number,
-  maxWidth: number,
-  maxHeight: number,
-  fontFamily: string,
-  weight: number,
-  maxFontSize: number,
-  minFontSize: number,
-  maxLines: number
-) {
-  let fontSize = maxFontSize;
-  let lines: string[] = [];
-  for (; fontSize >= minFontSize; fontSize -= 1) {
-    context.font = `${weight} ${fontSize}px ${fontFamily}`;
-    lines = canvasTextLines(context, text, maxWidth);
-    if (lines.length <= maxLines && lines.length * fontSize * 1.15 <= maxHeight) break;
-  }
-  fontSize = Math.max(fontSize, minFontSize);
-  context.font = `${weight} ${fontSize}px ${fontFamily}`;
-  lines = canvasTextLines(context, text, maxWidth);
-  context.textAlign = "center";
-  context.textBaseline = "top";
-  lines.forEach((line, index) => {
-    context.fillText(line, centerX, top + index * fontSize * 1.15, maxWidth);
-  });
-  context.textAlign = "start";
-  return lines.length * fontSize * 1.15;
-}
-
-function drawContainedImage(
-  context: CanvasRenderingContext2D,
-  image: HTMLImageElement,
-  x: number,
-  y: number,
-  width: number,
-  height: number
-) {
-  const scale = Math.min(width / image.naturalWidth, height / image.naturalHeight);
-  const drawWidth = image.naturalWidth * scale;
-  const drawHeight = image.naturalHeight * scale;
-  context.drawImage(image, x + (width - drawWidth) / 2, y + (height - drawHeight) / 2, drawWidth, drawHeight);
+      <section class="marketing-preview"><span class="eyebrow dark">PRÉVIA DA FOTO DE CAPA</span><div class="marketing-preview-stage"><canvas id="marketing-art-canvas" width="1080" height="1920" aria-label="Foto de capa original do produto"></canvas></div></section></div></div>`;
 }
 
 async function loadMarketingImage(source: string) {
@@ -866,71 +787,16 @@ async function renderMarketingArtwork() {
   if (downloadButton) downloadButton.disabled = true;
   status.textContent = "Preparando a arte...";
   try {
-    const [image, logo] = await Promise.all([
-      loadMarketingImage(imageUrl),
-      loadMarketingImage("/compra-certa-logo.png")
-    ]);
+    const image = await loadMarketingImage(imageUrl);
     if (!canvas.isConnected || product.id !== state.marketingProductId ||
         imageUrl !== marketingProductImages(product)[state.marketingImageIndex]) return;
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
     const context = canvas.getContext("2d");
     if (!context) throw new Error("Seu navegador não conseguiu preparar a imagem.");
-    context.clearRect(0, 0, canvas.width, canvas.height);
-    const background = context.createLinearGradient(0, 0, 0, 1920);
-    background.addColorStop(0, "#080808");
-    background.addColorStop(1, "#11100d");
-    context.fillStyle = background;
-    context.fillRect(0, 0, 1080, 1920);
-    context.strokeStyle = "#d6a637";
-    context.lineWidth = 3;
-    context.strokeRect(108, 288, 864, 1152);
-    const headerAccent = context.createLinearGradient(0, 0, 1080, 0);
-    headerAccent.addColorStop(0, "#8f6418");
-    headerAccent.addColorStop(0.5, "#f5d477");
-    headerAccent.addColorStop(1, "#8f6418");
-    context.fillStyle = headerAccent;
-    context.fillRect(160, 418, 760, 3);
-    drawContainedImage(context, logo, 478, 302, 124, 104);
-    context.fillStyle = "#f0c45b";
-    context.font = "600 23px 'DM Sans', sans-serif";
-    context.letterSpacing = "5px";
-    context.textAlign = "center";
-    context.fillText("OFERTA ESPECIAL", 540, 442);
-    context.fillStyle = "#f5e5bb";
-    drawFittedCanvasText(context, product.name, 540, 472, 820, 112, "'Playfair Display', Georgia, serif", 600, 50, 25, 3);
-    context.fillStyle = "#f6f3eb";
-    context.fillRect(150, 605, 780, 450);
-    context.strokeStyle = "#d6a637";
-    context.lineWidth = 2;
-    context.strokeRect(150, 605, 780, 450);
-    drawContainedImage(context, image, 180, 625, 720, 410);
-    context.fillStyle = "#d8b65f";
-    context.font = "700 27px 'DM Sans', sans-serif";
-    context.letterSpacing = "0px";
-    context.textAlign = "center";
-    context.fillText("PREÇO ESPECIAL", 540, 1100);
-    context.fillStyle = "#f5d477";
-    context.font = "700 70px 'DM Sans', sans-serif";
-    context.textAlign = "center";
-    context.fillText(formatMoney(product.price), 540, 1138, 820);
-    const buttonGradient = context.createLinearGradient(250, 1252, 830, 1358);
-    buttonGradient.addColorStop(0, "#f5d477");
-    buttonGradient.addColorStop(1, "#c18a21");
-    context.fillStyle = buttonGradient;
-    context.fillRect(250, 1250, 580, 100);
-    context.fillStyle = "#11100d";
-    context.font = "700 39px 'DM Sans', sans-serif";
-    context.textAlign = "center";
-    context.textBaseline = "middle";
-    context.fillText("COMPRE AGORA!", 540, 1300, 530);
-    context.textAlign = "start";
-    context.textBaseline = "alphabetic";
-    context.fillStyle = "#d8b65f";
-    context.font = "500 20px 'DM Sans', sans-serif";
-    context.textAlign = "center";
-    context.fillText("COMPRACERTA.WEBSITE", 540, 1400);
-    context.textAlign = "start";
+    context.drawImage(image, 0, 0);
     if (downloadButton) downloadButton.disabled = false;
-    status.textContent = "Arte pronta para baixar. O preço exibido é o preço atual do catálogo.";
+    status.textContent = "Foto de capa pronta para baixar, sem texto ou elementos extras.";
   } catch (error) {
     status.textContent = error instanceof Error
       ? `${error.message} Confira se a fotografia original está acessível e permite exportação.`

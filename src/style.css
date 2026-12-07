@@ -33,8 +33,6 @@ a { color: inherit; text-decoration: none; }
 .announcement span { color: var(--gold); }
 .site-header { height: 82px; padding: 0 6.6%; display: flex; align-items: center; justify-content: space-between; gap: 28px; background: #fbfaf6; position: relative; z-index: 3; }
 .brand { display: inline-flex; align-items: center; gap: 10px; flex-shrink: 0; color: var(--green); }
-.brand-mark { width: 39px; height: 39px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 50%; line-height: 1; }
-.brand-mark img { width: 100%; height: 100%; display: block; object-fit: contain; }
 .brand-name { font-family: var(--serif); font-size: 21px; line-height: .96; letter-spacing: -.8px; }
 .brand-name b { font-weight: 600; }
 .brand-name small { display: block; margin-top: 6px; font-family: "DM Sans", sans-serif; font-size: 7px; letter-spacing: 1.65px; color: #a28a56; }
@@ -253,6 +251,8 @@ h2 em { color: #d6bd83; font-weight: 500; }
 .marketing-controls select, .marketing-controls textarea { width: 100%; margin-top: 5px; padding: 9px 10px; border: 1px solid #e4e0d6; outline-color: #9baa8d; color: #364238; background: #fffefa; font: 10px/1.5 "DM Sans", sans-serif; }
 .marketing-controls select { height: 38px; padding: 0 10px; }
 .marketing-controls textarea { resize: vertical; }
+.marketing-cover { display: grid; grid-template-columns: 72px 1fr; align-items: center; gap: 9px; margin: 0 0 13px; padding: 7px; border: 1px solid var(--line); color: #65695f; font-size: 9px; font-weight: 600; }
+.marketing-cover img { width: 72px; height: 72px; object-fit: contain; background: #fff; }
 .marketing-photo-picker { min-width: 0; margin: 0 0 13px; padding: 9px; border: 1px solid var(--line); }
 .marketing-photo-picker legend { padding: 0 4px; color: #65695f; font-size: 9px; font-weight: 600; }
 .marketing-photo-options { display: flex; flex-wrap: wrap; gap: 7px; }
@@ -349,7 +349,6 @@ h2 em { color: #d6bd83; font-weight: 500; }
   html { scroll-padding-top: 70px; }
   .announcement { min-height: 29px; font-size: 8px; letter-spacing: .07em; }
   .site-header { height: 69px; padding: 0 18px; gap: 10px; }
-  .brand-mark { width: 34px; height: 34px; font-size: 22px; }
   .brand-name { font-size: 18px; }
   .brand-name small { margin-top: 5px; font-size: 6px; letter-spacing: 1.35px; }
   .main-nav { display: none; }
@@ -442,10 +441,6 @@ h2 em { color: #d6bd83; font-weight: 500; }
   gap: 24px;
 }
 .brand { gap: 11px; }
-.brand-mark {
-  width: 43px;
-  height: 43px;
-}
 .brand-name { font-size: 22px; letter-spacing: -.7px; }
 .brand-name small { color: #947a4a; font-size: 7px; letter-spacing: 1.75px; }
 .main-nav {
@@ -700,7 +695,6 @@ h2 em { color: #d6bd83; font-weight: 500; }
     gap: 8px;
   }
   .brand { gap: 8px; }
-  .brand-mark { width: 35px; height: 35px; font-size: 20px; }
   .brand-name { font-size: 18px; }
   .brand-name small { margin-top: 4px; font-size: 6px; letter-spacing: 1.3px; }
   .main-nav {
@@ -1048,8 +1042,6 @@ body { color: var(--ink); background: #fff; }
 .site-header { border-bottom-color: #e9e5dd; background: rgba(255,255,255,.97); }
 .header-inner { width: min(100%, 1380px); grid-template-columns: 248px minmax(0, 1fr) auto; gap: 20px; }
 .brand { color: #151411; }
-.brand-mark { width: 49px; height: 49px; overflow: hidden; border: 1px solid rgba(198,154,67,.46); border-radius: 50%; background: #080807; }
-.brand-mark img { width: 100%; height: 100%; object-fit: contain; object-position: center; }
 .brand-name { font: 700 16px/1.05 "DM Sans", "Segoe UI", sans-serif; letter-spacing: .055em; }
 .brand-name b { color: #a97b2b; }
 .brand-name small { margin-top: 5px; color: #746342; font-size: 7px; letter-spacing: .13em; }
@@ -1117,7 +1109,6 @@ body { color: var(--ink); background: #fff; }
 
 .site-footer { min-height: 0; padding: 10px 20px; display: flex; align-items: center; justify-content: center; color: #f5f2eb; background: #13120f; }
 .footer-brand { width: fit-content; max-width: 100%; display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 8px; color: #fff; text-align: left; }
-.footer-logo { display: block; width: clamp(48px, 5vw, 60px); height: auto; aspect-ratio: 1; object-fit: contain; }
 .footer-brand-name { display: grid; gap: 2px; color: #fff; font-size: 13px; line-height: 1.2; letter-spacing: .12em; }
 .footer-brand-name b { color: #dbb557; font-weight: 700; }
 .footer-brand-name small { color: #e2c47c; font-size: 8px; font-weight: 600; letter-spacing: .16em; }
@@ -1144,7 +1135,6 @@ body { color: var(--ink); background: #fff; }
   .site-header { padding: 0 14px; }
   .header-inner { min-height: 68px; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
   .brand { gap: 7px; }
-  .brand-mark { width: 39px; height: 39px; }
   .brand-name { font-size: 13px; }
   .brand-name small { font-size: 5px; letter-spacing: .1em; }
   .main-nav { right: 0; left: 0; }
@@ -1172,13 +1162,11 @@ body { color: var(--ink); background: #fff; }
   .product-details-link { grid-column: auto; min-height: 25px; display: grid; place-content: center; }
   .stock-label { margin-top: 5px; font-size: 7px; }
   .site-footer { padding: 8px 14px; }
-  .footer-logo { width: 44px; }
   .footer-brand-name { font-size: 12px; }
   .footer-brand-name small { font-size: 7px; }
 }
 @media (max-width: 390px) {
   .site-header { padding: 0 10px; }
-  .brand-mark { width: 35px; height: 35px; }
   .brand-name { font-size: 12px; }
   .header-actions { gap: 1px; }
   .product-info { padding: 9px 7px; }
