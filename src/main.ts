@@ -192,7 +192,7 @@ function uniqueShowcaseProducts(products: Product[]) {
     const name = normalizeProductCopy(product.name);
     const description = normalizeProductCopy(product.description);
     const image = safeImage(product.image);
-    if (!product.active || product.stock < 1 || seasonalProductPattern.test(copy) ||
+    if (!product.active || (!isDemoProduct(product) && product.stock < 1) || seasonalProductPattern.test(copy) ||
         !image || seenIds.has(product.id) || seenNames.has(name) ||
         seenDescriptions.has(description) || seenImages.has(image)) return false;
     seenIds.add(product.id);
