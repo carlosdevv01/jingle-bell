@@ -25,6 +25,7 @@
     "vite": "^6.3.5"
   },
   "dependencies": {
+    "@vercel/analytics": "^2.0.1",
     "@vercel/blob": "^2.9.0",
     "all": "^0.0.0",
     "mercadopago": "^3.6.2",

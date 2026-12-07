@@ -1,5 +1,8 @@
+import { inject } from '@vercel/analytics';
 import PRODUCT_CATEGORIES from "../shared/product-categories.json";
 import "./style.css";
+
+inject();
 
 type Product = {
   id: string;
