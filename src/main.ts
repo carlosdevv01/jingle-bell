@@ -48,6 +48,12 @@ type Order = {
 };
 
 const DEMO_PRODUCT_BADGE = "DEMONSTRAÇÃO";
+const PRODUCT_FILTER_CATEGORIES = [
+  { category: "Relógios", label: "Relógios" },
+  { category: "Perfumes e Beleza", label: "Perfumes" },
+  { category: "Moda", label: "Moda" },
+  { category: "Acessórios", label: "Acessórios" }
+];
 const FREE_SHIPPING_OPTIONS: ShippingOption[] = [
   { id: "standard", name: "Entrega padrão", price: 0, days: "Consulte o prazo para seu CEP" }
 ];
@@ -503,7 +509,7 @@ function render() {
           <span class="category-filter-label">Categorias</span>
           <div class="category-filter-options">
             <button class="category-filter-button ${state.selectedCategory ? "" : "is-selected"}" data-action="filter-category" data-category="" aria-pressed="${!state.selectedCategory}">Todas</button>
-            ${PRODUCT_CATEGORIES.map((category) => `<button class="category-filter-button ${state.selectedCategory === category ? "is-selected" : ""}" data-action="filter-category" data-category="${e(category)}" aria-pressed="${state.selectedCategory === category}">${e(category)}</button>`).join("")}
+            ${PRODUCT_FILTER_CATEGORIES.map(({ category, label }) => `<button class="category-filter-button ${state.selectedCategory === category ? "is-selected" : ""}" data-action="filter-category" data-category="${e(category)}" aria-pressed="${state.selectedCategory === category}">${e(label)}</button>`).join("")}
           </div>
         </div>
         ${featuredProducts.length ? `<div class="product-grid">${featuredProducts.map(productCard).join("")}</div>` : `<p class="featured-catalog-empty">${state.selectedCategory || state.search ? "Nenhum produto encontrado nesta categoria. Tente outra categoria ou busca." : "No momento, não há produtos atuais com estoque disponível. Confira novamente em breve."}</p>`}
