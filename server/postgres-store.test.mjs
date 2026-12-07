@@ -92,6 +92,20 @@ test("runtime database guard refuses a schema with missing migrations", async ()
   await assert.rejects(assertRuntimeDatabase(migrationPool), /missing 002_payment_provider_and_import_tracking, 004_pagbank_reconciliation, 006_payment_recovery_and_rate_limits/);
 });
 
+test("runtime database guard allows an empty catalog when required migrations are present", async () => {
+  const statements = [];
+  const migrationPool = {
+    async query(sql, values) {
+      statements.push(String(sql));
+      assert.match(String(sql), /FROM schema_migrations/);
+      return { rows: values[0].map((version) => ({ version })), rowCount: values[0].length };
+    }
+  };
+
+  await assert.doesNotReject(assertRuntimeDatabase(migrationPool));
+  assert.equal(statements.length, 1);
+});
+
 test("checkout locks inventory and creates order plus items in one PostgreSQL transaction", async () => {
   const pool = scriptedPool((statement) => {
     if (statement === "BEGIN" || statement === "COMMIT" || statement === "ROLLBACK") return { rowCount: 0, rows: [] };

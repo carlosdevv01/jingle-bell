@@ -241,10 +241,6 @@ export async function assertRuntimeDatabase(pool) {
   if (missing.length) {
     throw new Error(`PostgreSQL schema is not ready. Run npm run db:migrate -- --apply (missing ${missing.join(", ")}).`);
   }
-  const products = await pool.query("SELECT COUNT(*)::int AS count FROM products");
-  if (products.rows[0]?.count === 0) {
-    throw new Error("PostgreSQL contains no catalog products; refusing to seed or fall back to SQLite.");
-  }
 }
 
 export async function getProducts(pool, { activeOnly = false } = {}) {

@@ -21,8 +21,6 @@ function initializationErrorDetails(error) {
     details.reason = "missing_database_url";
   } else if (error.message === "DATABASE_URL must be a PostgreSQL connection URL.") {
     details.reason = "invalid_database_url";
-  } else if (error.message === "PostgreSQL contains no catalog products; refusing to seed or fall back to SQLite.") {
-    details.reason = "empty_catalog";
   }
   return details;
 }
