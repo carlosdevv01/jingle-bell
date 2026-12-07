@@ -3,6 +3,46 @@ import { createHash, createHmac } from "node:crypto";
 import { Readable } from "node:stream";
 import test from "node:test";
 import { createApplication } from "./server.mjs";
+import { sendInitializationError } from "./vercel-runtime.mjs";
+
+test("Vercel initialization errors log safe diagnostics without exposing raw messages", () => {
+  const originalError = console.error;
+  const logged = [];
+  console.error = (...values) => logged.push(values);
+  const responses = [];
+  const makeResponse = () => ({
+    headersSent: false,
+    writeHead(status, headers) {
+      this.status = status;
+      this.headers = headers;
+    },
+    end(body) {
+      this.body = body;
+      responses.push(this);
+    }
+  });
+
+  try {
+    const databaseError = new Error("Could not connect to postgresql://admin:secret@db.example/test");
+    databaseError.code = "ECONNREFUSED";
+    sendInitializationError(makeResponse(), databaseError);
+    sendInitializationError(
+      makeResponse(),
+      new Error("PostgreSQL schema is not ready. Run npm run db:migrate -- --apply (missing 006_payment_recovery_and_rate_limits).")
+    );
+  } finally {
+    console.error = originalError;
+  }
+
+  assert.equal(responses.length, 2);
+  assert.ok(responses.every((response) => response.status === 503));
+  assert.deepEqual(JSON.parse(logged[0][1]), { name: "Error", code: "ECONNREFUSED" });
+  assert.deepEqual(JSON.parse(logged[1][1]), {
+    name: "Error",
+    missingMigrations: ["006_payment_recovery_and_rate_limits"]
+  });
+  assert.doesNotMatch(JSON.stringify(logged), /secret|db\.example/);
+});
 
 class SharedAuthPool {
   admin = null;
