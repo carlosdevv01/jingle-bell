@@ -511,7 +511,7 @@ function render() {
         <div class="category-grid">${STORE_CATEGORIES.map((category, index) => `<button class="category-tile ${state.activeCategory === category ? "is-selected" : ""}" data-action="category" data-category="${e(category)}" aria-label="Filtrar produtos da categoria ${e(category)}"><span class="category-symbol" aria-hidden="true">${["◷", "▣", "⌁", "✧", "◈", "⌂"][index]}</span><span>${e(category)}</span><span class="category-arrow" aria-hidden="true">↗</span></button>`).join("")}</div>
       </section>
       <section class="featured-catalog section-wrap" id="colecao" aria-labelledby="featured-products-title">
-        <div class="section-heading"><div><span class="eyebrow">COMPRA CERTA</span><h2 id="featured-products-title">PRODUTOS EM DESTAQUE</h2><p>Descubra ofertas e novidades selecionadas especialmente para você!</p></div></div>
+        <div class="section-heading"><div><span class="eyebrow">COMPRA CERTA</span><h2 id="featured-products-title">PRODUTOS EM DESTAQUE</h2><p>Conheça os produtos disponíveis em cada categoria.</p></div></div>
         ${featuredProducts.length ? `<div class="product-grid">${featuredProducts.map(productCard).join("")}</div>` : `<p class="featured-catalog-empty">No momento, não há produtos atuais com estoque disponível. Confira novamente em breve.</p>`}
       </section>
     </main>
