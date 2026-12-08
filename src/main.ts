@@ -289,6 +289,7 @@ function updateSeo(product?: Product) {
 function storeHeaderMarkup(productPage = false) {
   const sectionUrl = (section: string) => productPage ? `/#${section}` : `#${section}`;
   const homeAction = productPage ? "product-home-link" : "mobile-nav";
+  const adminRoute = window.location.pathname.replace(/\/+$/, "") === "/admin";
   return `
     <div class="announcement"><span aria-hidden="true">✦</span><span>Entrega padrão grátis${state.paymentConfigured ? " · Pix via Mercado Pago" : " · Confira as condições no checkout"}</span><span aria-hidden="true">✦</span></div>
     <header class="site-header">
@@ -301,7 +302,7 @@ function storeHeaderMarkup(productPage = false) {
         </nav>
         <div class="header-actions">
           <label class="search-box"><span aria-hidden="true">⌕</span><input id="search-input" type="search" placeholder="Buscar produtos" value="${e(state.search)}" aria-label="Buscar produtos"></label>
-          <button class="account-button" data-action="admin" aria-label="Acesso administrativo" title="Acesso administrativo"><span class="account-icon" aria-hidden="true">♙</span></button>
+          ${adminRoute ? `<button class="account-button" data-action="admin" aria-label="Acesso administrativo" title="Acesso administrativo"><span class="account-icon" aria-hidden="true">♙</span></button>` : ""}
           <button class="icon-button cart-button" data-action="cart" aria-label="Abrir carrinho com ${cartCount()} ${cartCount() === 1 ? "item" : "itens"}"><svg class="cart-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h2l2.2 11.2h10.6L20 8H6"/><circle cx="9" cy="19" r="1.2"/><circle cx="17" cy="19" r="1.2"/></svg><span class="cart-count">${cartCount()}</span></button>
           <button class="menu-toggle ${state.mobileMenuOpen ? "is-open" : ""}" data-action="mobile-menu" aria-controls="primary-navigation" aria-expanded="${state.mobileMenuOpen}" aria-label="${state.mobileMenuOpen ? "Fechar menu" : "Abrir menu"}"><span></span><span></span><span></span></button>
         </div>
@@ -547,6 +548,62 @@ function toast(message: string, error = false) {
   element.classList.toggle("toast-error", error);
   element.classList.add("visible");
   window.setTimeout(() => element.classList.remove("visible"), 3200);
+}
+
+function showPromotionPopup() {
+  const overlay = document.createElement("div");
+  overlay.className = "promo-overlay";
+
+  const dialog = document.createElement("section");
+  dialog.className = "promo-popup";
+  dialog.setAttribute("role", "dialog");
+  dialog.setAttribute("aria-modal", "true");
+  dialog.setAttribute("aria-label", "Promoção de fim de ano: 20% de desconto com o cupom NATAL2026");
+
+  const image = document.createElement("img");
+  image.src = "/images/promo-fim-de-ano-2026.png";
+  image.alt = "Promoção de fim de ano: 20% OFF em qualquer produto. Use o cupom NATAL2026.";
+  image.fetchPriority = "high";
+  image.decoding = "async";
+
+  const closeButton = document.createElement("button");
+  closeButton.type = "button";
+  closeButton.className = "promo-close";
+  closeButton.setAttribute("aria-label", "Fechar promoção");
+  closeButton.textContent = "×";
+  dialog.append(image, closeButton);
+  overlay.append(dialog);
+
+  const previouslyFocused = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+    ? document.activeElement
+    : null;
+  let dismissTimer = 0;
+  const dismiss = () => {
+    window.clearTimeout(dismissTimer);
+    overlay.remove();
+    app.inert = false;
+    document.body.classList.remove("has-overlay");
+    if (previouslyFocused?.isConnected) previouslyFocused.focus({ preventScroll: true });
+  };
+
+  closeButton.addEventListener("click", dismiss);
+  overlay.addEventListener("click", (event) => {
+    if (event.target === overlay) dismiss();
+  });
+  overlay.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      dismiss();
+    } else if (event.key === "Tab") {
+      event.preventDefault();
+      closeButton.focus();
+    }
+  });
+
+  app.inert = true;
+  document.body.classList.add("has-overlay");
+  document.body.append(overlay);
+  closeButton.focus({ preventScroll: true });
+  dismissTimer = window.setTimeout(dismiss, 5000);
 }
 
 function showPanel(contents: string, mode = "modal", panelClass = "") {
@@ -1708,6 +1765,7 @@ window.addEventListener("popstate", () => {
 });
 
 async function boot() {
+  showPromotionPopup();
   try {
     const data = await api<StoreData>("/api/store");
     state.products = data.products;
