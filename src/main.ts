@@ -290,7 +290,7 @@ function storeHeaderMarkup(productPage = false) {
   const sectionUrl = (section: string) => productPage ? `/#${section}` : `#${section}`;
   const homeAction = productPage ? "product-home-link" : "mobile-nav";
   return `
-    <div class="announcement"><span aria-hidden="true">✦</span><span>COMPRA CERTA · Sua próxima escolha começa aqui</span><span aria-hidden="true">✦</span></div>
+    <div class="announcement"><span aria-hidden="true">✦</span><span>Entrega padrão grátis${state.paymentConfigured ? " · Pix via Mercado Pago" : " · Confira as condições no checkout"}</span><span aria-hidden="true">✦</span></div>
     <header class="site-header">
       <div class="header-inner">
         <a class="brand" href="${productPage ? "/" : "#"}" data-action="${productPage ? "product-home" : "home"}" aria-label="COMPRA CERTA, início">
@@ -311,9 +311,15 @@ function storeHeaderMarkup(productPage = false) {
 
 function storeFooterMarkup() {
   return `<footer class="site-footer" id="rodape">
-    <a class="footer-brand" href="/" data-action="product-home" aria-label="COMPRA CERTA, início">
-      <span class="footer-brand-name"><b>COMPRA CERTA</b><small>SUA ESCOLHA INTELIGENTE</small></span>
-    </a>
+    <div class="footer-inner">
+      <a class="footer-brand" href="/" data-action="product-home" aria-label="COMPRA CERTA, início">
+        <span class="footer-brand-name"><b>COMPRA CERTA</b><small>SUA ESCOLHA INTELIGENTE</small></span>
+      </a>
+      <nav class="footer-links" aria-label="Informações da loja">
+        <button type="button" data-action="legal" data-policy="privacy">Aviso de privacidade</button>
+        <button type="button" data-action="legal" data-policy="terms">Condições de compra</button>
+      </nav>
+    </div>
   </footer>`;
 }
 
@@ -510,7 +516,8 @@ function render() {
     ${storeHeaderMarkup()}
     <main>
       <section class="featured-catalog section-wrap" id="colecao" aria-labelledby="featured-products-title">
-        <div class="section-heading"><div><span class="eyebrow">COMPRA CERTA</span><h2 id="featured-products-title">PRODUTOS</h2><p> </p></div></div>
+        <div class="section-heading"><div><span class="eyebrow">COMPRA CERTA</span><h2 id="featured-products-title">Encontre o que procura</h2><p>Explore nosso catálogo e confira os detalhes de cada produto.</p></div></div>
+        ${state.paymentConfigured ? `<ul class="store-benefits" aria-label="Informações de pagamento"><li><span class="store-benefit-icon" aria-hidden="true">Pix</span><span><strong>Pagamento via Pix</strong><small>Processado pelo Mercado Pago.</small></span></li></ul>` : ""}
         <div class="category-filter" role="group" aria-label="Filtrar produtos por categoria">
           <span class="category-filter-label">Categorias</span>
           <div class="category-filter-options">
